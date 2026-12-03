@@ -1,0 +1,30 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR |cff69ccf0Config|r
+## Notes: Configuration module
+## RequiredDeps: ConsolePort
+## LoadOnDemand: 1
+
+## Author: Sebastian Lindfors
+
+Libs\Libs.xml
+
+Model\Model.xml
+Controller\Controller.xml
+
+Widget\Settings\Settings.xml
+Widget\Templates\Templates.xml
+
+Widget\Button\Button.xml
+Widget\Scroll\Scroll.xml
+Widget\Mover\Mover.xml
+
+View\Config\Config.xml
+View\Config\ActionPlacer.xml
+
+View\About\About.xml
+View\Guide\Guide.xml
+View\Settings\Settings.xml

@@ -1,0 +1,1 @@
+-- ConsolePort by Sebastian Lindfors. See addon metadata and LICENSE.
