@@ -1,0 +1,43 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR |cff69ccf0Action Bar|r
+## Notes: Action bar module
+## RequiredDeps: ConsolePort
+## LoadOnDemand: 1
+
+## Author: Sebastian Lindfors
+
+## SavedVariables: ConsolePort_BarPresets, ConsolePort_BarSharedLayout, ConsolePort_BarSharedDB, ConsolePort_BarShareAll
+## SavedVariablesPerCharacter: ConsolePort_BarLayout, ConsolePort_BarDB, ConsolePort_BarScope
+
+Model\Utils.lua
+Model\Assets.lua
+Model\Database.lua
+Model\Interface.lua
+Model\Presets.lua
+Model\Presets2.lua
+Model\Upgrade.lua
+
+Widget\Widget.lua
+Widget\ContextLane.lua
+Widget\Watch\Watch.xml
+Widget\Divider\Divider.xml
+Widget\Glyph\Glyph.xml
+Widget\Art\Art.xml
+Widget\Texture\Texture.xml
+Widget\Button\Button.xml
+Widget\Bar\Bar.xml
+Widget\Cluster\Cluster.xml
+Widget\Group\Group.xml
+Widget\Page\Page.xml
+
+View\Toolbar\Watchbar.xml
+View\Toolbar\Toolbar.xml
+View\Pet\Pet.xml
+View\Config\Config.xml
+
+Controller\Blizzard\Blizzard.xml
+Controller\Manager\Manager.xml
