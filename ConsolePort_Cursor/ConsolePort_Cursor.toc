@@ -1,0 +1,32 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR |cff69ccf0Cursor|r
+## Notes: Interface cursor module
+## RequiredDeps: ConsolePort
+## LoadOnDemand: 1
+
+## Author: Sebastian Lindfors
+
+## SavedVariables: ConsolePortUIStack
+
+Database.lua
+
+Controller\Stack.lua
+Controller\Hooks.lua
+Controller\Enchant.lua
+Controller\Mods.lua
+Controller\Scripts.lua
+Controller\Scroll.lua
+
+View\Cursor.xml
+Controller\InterfaceTabs.lua
+
+Controller\Nudge.lua
+Controller\Geography.lua
+Controller\ForeverGeography.lua
+Controller\RetailOverlay.lua
+Controller\ForeverOverlay.lua
+Controller\WorldNavigation.lua

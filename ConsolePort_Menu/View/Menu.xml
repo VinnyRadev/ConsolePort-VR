@@ -1,0 +1,26 @@
+<Ui>
+
+	<Frame name="ConsolePortMenu" inherits="CPMenuRingBackground" parent="UIParent" hidden="true"/>
+
+	<PieMenu name="ConsolePortMenuRing" parent="UIParent" registerForClicks="AnyUp, AnyDown" inherits="ConsolePortSecurePie, ConsolePortSlicedPie" hidden="true">
+		<Size x="500" y="500"/>
+		<Anchors>
+			<Anchor point="CENTER"/>
+		</Anchors>
+		<Frames>
+			<Button parentKey="Trigger" name="ConsolePortMenuTrigger" registerForClicks="AnyUp" inherits="SecureHandlerBaseTemplate">
+				<Scripts>
+					<OnLoad>self:SetParent(GameMenuFrame)</OnLoad>
+				</Scripts>
+			</Button>
+		</Frames>
+	</PieMenu>
+
+	<Button name="ConsolePortMenuInventoryButton" registerForClicks="AnyUp">
+		<Scripts>
+			<OnClick function="ToggleAllBags"/>
+		</Scripts>
+	</Button>
+	<Script file="Ring.lua"/>
+	<Script file="Menu.lua"/>
+</Ui>

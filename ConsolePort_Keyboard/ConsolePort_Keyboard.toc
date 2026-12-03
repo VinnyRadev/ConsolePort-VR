@@ -1,0 +1,28 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR |cff69ccf0Keyboard|r
+## Notes: Virtual keyboard module
+## RequiredDeps: ConsolePort
+## LoadOnDemand: 1
+
+## Author: Sebastian Lindfors
+
+## SavedVariables: ConsolePort_KeyboardLayout, ConsolePort_KeyboardDictionary, ConsolePort_KeyboardMarkers
+
+Database.lua
+View\Keyboard.xml
+
+Components\Charset.lua
+Components\Config.lua
+Components\Suggester.lua
+
+Core\UTF8.lua
+Core\Dictionary.lua
+Core\Autocorrect.lua
+
+View\Keyboard.lua
+View\ChatSubmit.lua
+Core\Observer.lua

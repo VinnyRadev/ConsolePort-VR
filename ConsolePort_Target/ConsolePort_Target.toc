@@ -1,0 +1,28 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR |cff69ccf0Target|r
+## Notes: Target module
+## RequiredDeps: ConsolePort
+## LoadOnDemand: 1
+## SavedVariablesPerCharacter: ConsolePortAssist
+
+## Author: Sebastian Lindfors
+
+Database.lua
+
+View\Cursor\Raid.xml
+View\Hotkeys\UnitHotkeys.xml
+View\Ring\Targetring.xml
+
+Controller\Config.lua
+Controller\Securescan.lua
+Controller\UnitPool.lua
+
+View\Cursor\Raid.lua
+View\Hotkeys\UnitHotkeys.lua
+View\Ring\Targetring.lua
+View\Ring\Targetframe.lua
+View\Ring\TargetframeAuras[Family].lua

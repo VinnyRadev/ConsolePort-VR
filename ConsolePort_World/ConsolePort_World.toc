@@ -1,0 +1,29 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR |cff69ccf0World|r
+## Notes: World augmentation: quick menu, custom loot frame, ability prompts
+## RequiredDeps: ConsolePort
+## LoadOnDemand: 1
+## SavedVariablesPerCharacter: ConsolePortInventoryRules
+## SavedVariables: ConsolePortMarketCache, ConsolePortCleanupKeep
+
+## Author: Sebastian Lindfors
+
+Database.lua
+Controller\RetailServices.lua
+Controller\InventoryAutomation.lua
+Controller\Market.lua
+
+Controller\Auras[Family].lua
+Controller\Pet.lua
+Controller\Items.lua
+Controller\Ping.lua
+Controller\GroupLoot.lua
+
+View\Templates\Templates.xml
+View\QuickMenu\QuickMenu.xml
+View\LootFrame\LootFrame.xml
+View\TempAbility\TempAbility.xml

@@ -1,0 +1,34 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR |cff69ccf0Rings|r
+## Notes: Rings module
+## RequiredDeps: ConsolePort
+## LoadOnDemand: 1
+
+## Author: Sebastian Lindfors
+
+## SavedVariables: ConsolePortRingsShared
+## SavedVariablesPerCharacter: ConsolePortRings, ConsolePortManagedRings
+
+Database.lua
+Upgrade.lua
+
+View\Ring\Ring.xml
+View\Nested\Nested.xml
+
+Model\AddonIcons.lua
+Model\Map.lua
+Model\Container.lua
+Model\Collection.lua
+
+Controller\Secure.lua
+Controller\Auto.lua
+Controller\Events.lua
+Controller\Observer.lua
+Libs\MountsRarity\MountsRarity.lua
+Controller\Presets.lua
+
+View\Config\Config.xml
