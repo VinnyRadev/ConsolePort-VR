@@ -1,0 +1,116 @@
+-- Feature-local ownership checks. Never infer "uncollected" from missing data.
+local api = CPAPI
+function api.UncollectedLoot(link)
+	link = api.Scrub(link)
+	if type(link) ~= 'string' then return end
+	local species = tonumber(link:match('battlepet:(%d+)'))
+	local id = tonumber(link:match('item:(%d+)'))
+	if not id and not species then return end
+	local pet, mount, toy, transmog = C_PetJournal, C_MountJournal, C_ToyBox, C_TransmogCollection
+	if id and mount and mount.GetMountFromItem and mount.GetMountInfoByID then
+		local mountID = api.Scrub(mount.GetMountFromItem(id))
+		if mountID and mountID > 0 then
+			local name,_,_,_,_,_,_,_,_,_,owned = mount.GetMountInfoByID(mountID)
+			if api.Scrub(name) and api.Scrub(owned) == false then return 'Mount' end
+		end
+	end
+	if id and toy and toy.GetToyInfo and PlayerHasToy and api.Scrub(toy.GetToyInfo(id)) then
+		if api.Scrub(PlayerHasToy(id)) == false then return 'Toy' end
+	end
+	if pet and pet.GetNumCollectedInfo then
+		if not species and id and pet.GetPetInfoByItemID then species = api.Scrub(select(13,pet.GetPetInfoByItemID(id))) end
+		if species and api.Scrub(pet.GetNumCollectedInfo(species)) == 0 then return 'Battle Pet' end
+	end
+	if id and transmog and transmog.GetItemInfo and transmog.GetAllAppearanceSources and transmog.PlayerHasTransmogItemModifiedAppearance then
+		local appearance = api.Scrub(transmog.GetItemInfo(link))
+		local sources = appearance and transmog.GetAllAppearanceSources(appearance)
+		if sources and #sources > 0 then
+			for _,source in ipairs(sources) do
+				if api.Scrub(transmog.PlayerHasTransmogItemModifiedAppearance(source)) ~= false then return end
+			end
+			return 'Appearance'
+		end
+	end
+end
+
+function api.ProtectCleanupItem(bag, slot, info, marketTotal)
+	local id, link = api.Scrub(info.itemID), api.Scrub(info.hyperlink)
+	if not id or not link or ConsolePortCleanupKeep and ConsolePortCleanupKeep[id] then return true end
+	local questInfo = C_Container.GetContainerItemQuestInfo
+	local quest = questInfo and questInfo(bag,slot)
+	if quest and (api.Scrub(quest.isQuestItem) or api.Scrub(quest.questID)) then return true end
+	local name,_,quality,_,_,_,_,_,equip,_,vendor,class,sub = C_Item.GetItemInfo(link)
+	quality,class,sub,equip = api.Scrub(quality,class,sub,equip)
+	if not api.Scrub(name) or not quality or not class then return true end
+	-- Reserve gear, quest items and collectible item classes even on clients
+	-- without a collection journal. Keep expensive stacks at either valuation.
+	if quality >= 3 or class == 12 or class == 17 or class == 15 and (sub == 2 or sub == 5)
+		or equip and equip ~= '' and equip ~= 'INVTYPE_NON_EQUIP_IGNORE' then return true end
+	local count = api.Scrub(info.stackCount) or 1
+	if marketTotal == nil and api.CleanupMarketPrice then
+		local price,_,_,paid = api.CleanupMarketPrice(id,link)
+		marketTotal = price and (paid and price or price * count)
+	end
+	return (marketTotal or 0) >= 1000000 or (api.Scrub(vendor) or 0)*count >= 1000000 or api.UncollectedLoot(link) ~= nil
+end
+
+-- Native observations are shared within a frame. Secure lockdown decisions
+-- continue to use the client's live lockdown predicate at the point of use.
+api.Gameplay = {}
+local epoch = 0
+function api.InvalidateGameplay()
+	epoch = epoch + 1
+end
+local function observation(key, query, unit)
+	if not query then api.Gameplay[key] = function() return nil end; return end
+	local stamp, generation, value
+	api.Gameplay[key] = function()
+		local now = GetTime()
+		if stamp ~= now or generation ~= epoch then
+			if unit then value = api.Scrub(query(unit)) else value = api.Scrub(query()) end
+			stamp, generation = now, epoch
+		end
+		return value
+	end
+end
+observation('mounted', IsMounted)
+observation('flying', IsFlying)
+observation('swimming', IsSwimming)
+observation('underwater', IsSubmerged)
+observation('vehicle', UnitInVehicle, 'player')
+observation('afk', UnitIsAFK, 'player')
+observation('dead', UnitIsDeadOrGhost, 'player')
+observation('combat', UnitAffectingCombat, 'player')
+
+-- Use the native normalized mana value where it is readable. A zero-capacity
+-- resource is never low mana. Secondary mana pools matter in other forms.
+function api.IsLowMana()
+	local maxMana=api.Scrub(UnitPowerMax('player',0))
+	if maxMana and maxMana<=0 or not maxMana and api.Scrub(UnitPowerType('player'))~=0 then return false end
+	local fraction=UnitPowerPercent and api.Scrub(UnitPowerPercent('player',0,false))
+	if fraction then return fraction<=.20 end
+	local mana=api.Scrub(UnitPower('player',0))
+	return mana and maxMana and mana<=maxMana*.20
+end
+
+local active, priority, expires = nil, 0, 0
+local channels = {}
+function api.AllowFeedback(event, rank, channel, duration)
+	local now = GetTime()
+	if now < expires and event ~= active and rank < priority then return false end
+	if now >= expires or active ~= event then
+		wipe(channels)
+		active, priority, expires = event, rank, now + duration
+	end
+	if channels[channel] then return false end
+	channels[channel] = true
+	return true
+end
+
+local faults = {}
+function api.OptionalFault(owner, message)
+	message = tostring(message)
+	if faults[owner] == message then return end
+	faults[owner] = message
+	geterrorhandler()('ConsolePort VR ['..owner..'] '..message)
+end

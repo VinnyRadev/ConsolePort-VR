@@ -1,0 +1,10 @@
+<Ui>
+	<!-- Interface -->
+	<Script file="Gamepad.lua"/>
+	<Script file="Mapper.lua"/>
+	<!-- Assets -->
+	<Script file="Atlas.lua"/>
+	<!-- Controller presets -->
+	<Script file="Xbox.lua"/>
+	<Script file="PlayStation5.lua"/>
+</Ui>

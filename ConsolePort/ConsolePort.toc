@@ -1,0 +1,39 @@
+## Interface: 120107, 120105, 120100, 16001
+## Version: 1.0.0
+## X-Supported-Clients: Retail, WoW Forever
+## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
+## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
+## Title: ConsolePort VR
+## Notes: Independently maintained fork of ConsolePort by Sebastian Lindfors and contributors. Gamepad controls for Retail and Forever.
+## AddonCompartmentFunc: ConsolePort
+
+## Author: Sebastian Lindfors
+
+## SavedVariables: ConsolePortSettings, ConsolePortDevices, ConsolePortShared, ConsolePortBindingIcons, ConsolePortBugJournal, ConsolePortVRSync, ConsolePortVRDefaultsVersion, ConsolePortVRPendingControllerSetup, ConsolePortVRMainGamepad
+## SavedVariablesPerCharacter: ConsolePortCharacterSettings, ConsolePortUtility, ConsolePortUtilityDeprecated, ConsolePortVRTransferState, ConsolePortVRCompanion
+
+
+Libs\__manifest.xml
+XML\__manifest.xml
+
+API.lua
+
+Utils\__manifest.xml
+Controller\JournalHealth.lua
+Controller\JournalDiagnostics.lua
+Locale\enUS.lua
+Model\__manifest.xml
+Controller\__manifest.xml
+Controller\GamepadActions.lua [AllowLoadGameType camelot]
+Controller\NativeGamepad.lua [AllowLoadGameType camelot]
+Widget\__manifest.xml
+View\__manifest.xml
+Controller\BugJournal.lua
+Controller\BatteryIcons.lua
+Controller\InputCheck.lua
+Controller\CompanionEffects.lua
+Controller\CompanionModel.lua
+Controller\CompanionMenu.lua
+Controller\CompanionView.lua
+Controller\Companion.lua
+Controller\Modules.lua
