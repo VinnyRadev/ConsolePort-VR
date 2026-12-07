@@ -12,3 +12,5 @@ The original Artistic License 2.0 and copyright notice accompany the addon. VR m
 | LibStub | Public-domain dedication and contributor list in LibStub.lua. |
 | LibWoWQRCode | Sebastian Lindfors. Includes luaqrcode by Patrick Gundlach and contributors under the three-clause BSD license. |
 | MountsRarity | Sören Gade. GPL version 3 or later. The source and license are in ConsolePort_Rings/Libs/MountsRarity. |
+
+Portal location data includes [Mapzeroth](https://github.com/tr0tsky0/Mapzeroth) by tr0tsky, Suramar Telemancy by Kemayo, and Nooks and Crannies by Mulambo. The bundled data retains the MIT notice and source revision in [Geography.lua](ConsolePort_Cursor/Controller/Geography.lua).
