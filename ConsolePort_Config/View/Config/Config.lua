@@ -383,17 +383,18 @@ function Config:OnBindingClicked(bindingID, isClearEvent, readonly, element)
 	})
 end
 
-function Config:OnBindingConflict(keyChord, bindingID, curAction)
+function Config:OnBindingConflict(keyChord, bindingID, curAction, keyboardCommit)
 	CPAPI.Popup('ConsolePort_Binding_Conflict', {
 		text = L(
 			'%s is already bound to\n%s\n\nDo you want to change it to\n%s?',
-			db.Hotkeys:GetButtonSlugForChord(keyChord, false, true),
+			keyboardCommit and keyChord or db.Hotkeys:GetButtonSlugForChord(keyChord, false, true),
 			GREEN_FONT_COLOR:WrapTextInColorCode(env:GetBindingName(curAction)),
 			BLUE_FONT_COLOR:WrapTextInColorCode(env:GetBindingName(bindingID))
 		);
 		button1  = YES;
 		button2  = NO;
 		OnAccept = function()
+			if keyboardCommit then return keyboardCommit() end
 			env:RunSafeKey(keyChord, env.EditBinding, env, keyChord, bindingID)
 		end;
 	})

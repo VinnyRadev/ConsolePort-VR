@@ -3,10 +3,10 @@ local db = env.db
 local backup = {}
 env.FullBackup = backup
 local groups = {
-	ConsolePort = 'ConsolePortSettings ConsolePortDevices ConsolePortShared ConsolePortBindingIcons ConsolePortCharacterSettings ConsolePortUtility ConsolePortUtilityDeprecated',
+	ConsolePort = 'ConsolePortSettings ConsolePortDevices ConsolePortShared ConsolePortBindingIcons ConsolePortCharacterSettings ConsolePortUtility ConsolePortUtilityDeprecated ConsolePortVRQuestHides ConsolePortVRQuestIcons',
 	ConsolePort_Bar = 'ConsolePort_BarPresets ConsolePort_BarSharedLayout ConsolePort_BarSharedDB ConsolePort_BarShareAll ConsolePort_BarLayout ConsolePort_BarDB ConsolePort_BarScope',
 	ConsolePort_Cursor = 'ConsolePortUIStack',
-	ConsolePort_Keyboard = 'ConsolePort_KeyboardLayout ConsolePort_KeyboardDictionary ConsolePort_KeyboardMarkers',
+	ConsolePort_Keyboard = 'ConsolePort_KeyboardLayout ConsolePort_KeyboardMarkers',
 	ConsolePort_Rings = 'ConsolePortRingsShared ConsolePortRings ConsolePortManagedRings',
 	ConsolePort_Target = 'ConsolePortAssist',
 	ConsolePort_World = 'ConsolePortCleanupKeep ConsolePortInventoryRules',
@@ -139,7 +139,11 @@ local function unpackBackup(data)
 		data.version, data.buttons = 1, nil
 	end
 	-- Older exports contained this account-local cache. Never replace it.
-	if data.version == 1 and type(data.settings) == 'table' then data.settings.ConsolePortMarketCache = nil end
+	if data.version == 1 and type(data.settings) == 'table' then
+		data.settings.ConsolePortMarketCache = nil
+		data.settings.ConsolePortVRCommunication = nil
+		data.settings.ConsolePort_KeyboardDictionary = nil
+	end
 end
 
 local function sameKeys(a, b)
@@ -340,6 +344,12 @@ function backup.Restore(source)
 		end
 	end
 	local before = backup.Capture()
+	-- Imports made before the integration have no per-character Questie sections.
+	if type(data.settings)=='table' then
+		for _,name in ipairs({'ConsolePortVRQuestHides','ConsolePortVRQuestIcons'}) do
+			if data.settings[name]==nil then data.settings[name]=before.settings[name] end
+		end
+	end
 	local summary
 	if foreign then
 		for _, part in ipairs({'bindings','modules','settings','cvars','devices'}) do

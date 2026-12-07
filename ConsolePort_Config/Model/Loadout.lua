@@ -108,6 +108,34 @@ function LoadoutInfo:GetCategoryName(header)
 	return name;
 end
 
+-- Limit editor choices without removing command metadata used by bindings and backups.
+local hiddenCommands = {
+	PREVIOUSACTIONPAGE = true, NEXTACTIONPAGE = true, TOGGLEACTIONBARLOCK = true, TOGGLEAUTOSELFCAST = true,
+}
+for i = 1, 10 do
+	hiddenCommands['SHAPESHIFTBUTTON'..i] = true
+	hiddenCommands['BONUSACTIONBUTTON'..i] = true
+end
+for i = 1, 6 do hiddenCommands['ACTIONPAGE'..i] = true end
+
+function LoadoutInfo:GetEditorBindings()
+	local dictionary = self:RefreshDictionary()
+	local visible = {}
+	for category, entries in pairs(dictionary) do
+		local rows, heading = {}, nil
+		for _, entry in ipairs(entries) do
+			if entry.name:match('^PREFACE') then
+				heading = entry
+			elseif not hiddenCommands[entry.binding] then
+				if heading then rows[#rows+1], heading = heading, nil end
+				rows[#rows+1] = entry
+			end
+		end
+		if #rows > 0 then visible[category] = rows end
+	end
+	return visible
+end
+
 function LoadoutInfo:RefreshDictionary()
 	local numBindings = GetNumBindings()
 	local isUpdatedDict = ( numBindings ~= self.DictCounter )

@@ -5,17 +5,9 @@ local Settings = env:GetContextPanel();
 -- Sorting
 -----------------------------------------------------------
 do local GroupOrder = {
-		['Controller'] = 1;
-		['Bindings'] = 2;
-		['Action Bars'] = 3;
-		['Targeting & Interaction'] = 4;
-		['Interface Navigation'] = 5;
-		['Camera & Movement'] = 6;
-		['HUD & Display'] = 7;
-		['Automation & Quality of Life'] = 8;
-		['Rings'] = 9;
-		['VR Companion'] = 10;
-		['System & Maintenance'] = 11;
+		['Controller & Input'] = 1, ['Camera & Movement'] = 2,
+		['HUD & Action Bars'] = 3, ['Rings'] = 4, ['Quality of Life'] = 5,
+		['Controller Immersion'] = 6, ['System & Maintenance'] = 7,
 	};
 
 	function Settings.GroupSort(_, a, b)
@@ -35,47 +27,51 @@ end
 -----------------------------------------------------------
 -- Addon settings
 -----------------------------------------------------------
-local advancedPreferences = {
-	bindingCatchTime = true;
-	interactCondition = true;
-	mouseAutoClearCenter = true;
-	mouseFreeCursorEnableTime = true;
-	radialActionDeadzone = true;
-	radialClearFocusDeadzone = true;
-	radialClearFocusTime = true;
-	radialCosineDelta = true;
-	scanContainers = true;
-	trgtTooltipDelay = true;
-}
-local bySection = {
-	['Controller Immersion']='Controller', ['Dynamic Camera']='Camera & Movement', ['Movement']='Camera & Movement',
-	['Character Synchronization']='System & Maintenance', ['Quality of Life']='Automation & Quality of Life',
-	['Tooltips']='HUD & Display', ['Power Level']='HUD & Display', ['World Map']='Interface Navigation',
-	['Radial Menus']='Rings', ['Quick Menu']='Interface Navigation', ['Reticle']='Interface Navigation',
-	[KEY_BINDINGS_MAC or 'Bindings']='Bindings', [ACTIONBARS_LABEL]='Action Bars',
+local hiddenPreferences = {
+	bindingCatchTime = true, interactCondition = true, gameMenuScale = true, gameMenuFontSize = true,
+	UIholdRepeatDelay = true, UIholdRepeatDelayFirst = true, UIleaveCombatDelay = true, UIpointerSize = true,
+	UIpointerOffset = true, UItravelTime = true, keyboardDictPattern = true, keyboardDictAlphabet = true,
+	mouseAutoClearCenter = true, mouseFreeCursorEnableTime = true, doubleTapTimeout = true, raidCursorPointerSize = true,
+	raidCursorPointerOffset = true, raidCursorTravelTime = true, unitHotkeyTokens = true, aimIndicatorTilt = true,
+	unitHotkeyGhostAlpha = true, unitHotkeySize = true, UIscale = true, unitHotkeyOffsetX = true,
+	unitHotkeyOffsetY = true, unitHotkeyOffsetFL = true, unitHotkeyColor1 = true, unitHotkeyColor2 = true,
+	unitHotkeyColor3 = true, unitHotkeyColor4 = true, unitHotkeyColor5 = true, unitHotkeyColor6 = true,
+	unitHotkeyColor7 = true, unitHotkeyColor8 = true,
 }
 local function category(var, main, head)
-	if head == 'Character Synchronization' then return 'System & Maintenance' end
-	if var == 'companionMode' then return 'VR Companion' end
-	if var == 'showControllerBattery' then return 'Controller' end
-	if var == 'vrBugSound' then return 'System & Maintenance' end
-	if var:match('^ring') then return 'Rings' end
-	if var:match('^dc7') or var:match('^mvmt') then return 'Camera & Movement' end
-	if var:lower():find('hud',1,true) then return 'HUD & Display' end
-	return bySection[head] or (main == BINDING_HEADER_TARGETING and 'Targeting & Interaction')
-		or (main == INTERFACE_LABEL and 'Interface Navigation') or 'System & Maintenance'
+	if var == 'automaticInputSwitching' then return 'Controller & Input', 'Controller Setup' end
+	if head == 'Character Synchronization' then return 'System & Maintenance', head end
+	if var == 'vrBugSound' then return 'System & Maintenance', 'VR Journal' end
+	if var == 'useCharacterSettings' or var == 'bindingAutomaticBackup' then return 'System & Maintenance', 'Profiles & Backup' end
+	if head == 'Controller Immersion' or var == 'showControllerBattery' then
+		return 'Controller Immersion', var == 'companionMode' and 'VR Companion' or 'Controller Feedback'
+	end
+	if head == 'Rings' or head == 'Radial Menus' then
+		if var == 'ringGeneratepets' or var:match('^ringPet') then return 'Rings', 'Battle Pet Preferences' end
+		if var:match('^ringMount') then return 'Rings', 'Mount Preferences' end
+		if var:match('^ringGenerate') or var == 'smartCommunicationRing' or var == 'ringAutoExtra' then return 'Rings', 'Automatic Ring Generation' end
+		if var == 'ringPosition' or var == 'radialScale' or var == 'radialPreferredSize' or var:match('Color$') then return 'Rings', 'Appearance & Position' end
+		return 'Rings', 'Ring Controls'
+	end
+	if var:match('^dc7') or var:match('^mvmt') then return 'Camera & Movement', head end
+	if var:match('^autoSell') or var == 'smartBagCleanup' or var == 'useCustomLootFrame' or var == 'useGlobalLootTooltip' then return 'Quality of Life', 'Inventory & Loot' end
+	if head == 'Quality of Life' or var == 'smartFishingBinding' then return 'Quality of Life', 'Gameplay Assistance' end
+	if head == 'World Map' then return 'Quality of Life', head end
+	if var == 'UIscale' or var == 'showAbilityBriefing' then return 'HUD & Action Bars', 'HUD Appearance' end
+	if head == 'Power Level' or head == 'Tooltips' or head == ACTIONBARS_LABEL then return 'HUD & Action Bars', head end
+	if var:match('^crosshair') or var:match('^aimIndicator') or var == 'reticleSwingTimer' then return 'HUD & Action Bars', 'Aiming Indicators' end
+	if head == 'Reticle' then return 'Controller & Input', 'Mouse & Interaction' end
+	if head == GENERAL then return 'System & Maintenance', 'Profiles & Backup' end
+	return 'Controller & Input', head
 end
 Settings:AddProvider(function(AddSetting)
 	foreach(db.Variables, function(var, data)
 		local head = data.head or MISCELLANEOUS;
 		local main = data.main or SETTINGS;
-		if data.hide then
+		if data.hide or hiddenPreferences[var] then
 			return;
 		end
-		main = category(var, main, head)
-		if advancedPreferences[var] then
-			head=ADVANCED_LABEL
-		end
+		main, head = category(var, main, head)
 		AddSetting(main, head, {
 			varID = var;
 			field = data;
@@ -88,6 +84,34 @@ end)
 -----------------------------------------------------------
 -- Modules
 -----------------------------------------------------------
+Settings:AddProvider(function(AddSetting)
+	local function shortcut(main, head, name, callback)
+		AddSetting(main, head, {
+			type = env.Elements.Button, text = name, field = {name = name},
+			atlas = 'RedButton-Expand', callback = callback, sort = 1000,
+		})
+	end
+	if CPAPI.OpenAdventure then
+		shortcut('Quality of Life','Gameplay Assistance','Adventure dashboard',function()
+			CPAPI.OpenAdventure('Adventure')
+		end)
+	end
+	shortcut('System & Maintenance', 'Profiles & Backup', 'Back up settings', function()
+		env:TriggerEvent('OnExportButtonClicked')
+	end)
+	shortcut('System & Maintenance', 'Profiles & Backup', 'Restore a backup', function()
+		env:TriggerEvent('OnImportButtonClicked')
+	end)
+	if SlashCmdList and SlashCmdList.CPBUGJOURNAL then
+		shortcut('System & Maintenance', 'VR Journal', 'Open VR Journal', SlashCmdList.CPBUGJOURNAL)
+	end
+	if C_AddOns and C_AddOns.IsAddOnLoaded('ConsolePort_Bar') then
+		shortcut('HUD & Action Bars', 'HUD Appearance', 'Edit action bars and HUD', function()
+			ConsolePortConfig:SetCurrentPanel(BINDING_HEADER_ACTIONBAR)
+		end)
+	end
+end)
+
 Settings:AddProvider(function(AddSetting, GetSortIndex)
 	local main, head = 'System & Maintenance', 'Modules';
 	local sort, toggle = GetSortIndex(main, head), env.Elements.ModuleToggle;
@@ -105,47 +129,31 @@ Settings:AddProvider(function(AddSetting, GetSortIndex)
 end)
 
 -----------------------------------------------------------
--- Device profiles
------------------------------------------------------------
-Settings:AddProvider(function(AddSetting, GetSortIndex)
-	local numAddedDevices = 0;
-	local deviceProfile = env.Elements.DeviceProfile;
-	for name, device in db.Gamepad:EnumerateDevices() do
-		if device.Layout and name == 'PlayStation 5' then
-			local sort = GetSortIndex('Controller', GENERAL);
-			local data = deviceProfile:Data({
-				device = device;
-				varID  = ('Gamepad/Template/Gamepads/%s'):format(name);
-			});
-			numAddedDevices = numAddedDevices + 1;
-			data.type = deviceProfile;
-			data.sort = sort + numAddedDevices;
-			AddSetting('Controller', GENERAL, data);
-		end
-	end
-end)
-
------------------------------------------------------------
 -- Console settings (game native)
 -----------------------------------------------------------
 Settings:AddProvider(function(AddSetting, GetSortIndex)
-	local privateCVars = {interactOnLeftClick=true, test_cameraDynamicPitch=true, test_cameraOverShoulder=true, SoftTargetTooltipLocked=true}
+	local privateCVars = {
+	GamePadEmulateTapWindowMs = true, GamePadOverlapMouseMs = true, CursorCenteredYPos = true, GamePadCursorSpeedStart = true,
+	GamePadCursorSpeedAccel = true, GamePadCursorSpeedMax = true, GamePadTouchCursorMoveThreshold = true, GamePadTouchCursorAccel = true,
+	GamePadTouchCursorSpeed = true, GamePadTouchTapMaxMs = true, GamePadCameraLookMaxYaw = true, GamePadCameraLookMaxPitch = true,
+	CameraFollowGamepadAdjustDelay = true, CameraFollowGamepadAdjustEaseIn = true,
+	HardwareCursor=true, synchronizeBindings=true, synchronizeConfig=true, interactOnLeftClick=true, test_cameraDynamicPitch=true, test_cameraOverShoulder=true, SoftTargetTooltipLocked=true}
 	local ConsoleCategoryMap = {
-		Bindings  = 'Bindings';
+		Bindings  = 'Controller & Input';
 		Camera    = 'Camera & Movement';
-		Interact  = 'Targeting & Interaction';
-		Mouse     = 'Interface Navigation';
+		Interact  = 'Controller & Input';
+		Mouse     = 'Controller & Input';
 		System    = 'System & Maintenance';
-		Tooltips  = 'HUD & Display';
-		Touchpad  = 'Controller';
+		Tooltips  = 'HUD & Action Bars';
+		Touchpad  = 'Controller & Input';
 	};
 
 	local ConsoleListMap = {
 		Bindings = KEY_BINDINGS_MAC;
 		Camera   = CAMERA_LABEL;
 		Interact = UNIT_FRAME_DROPDOWN_SUBSECTION_TITLE_INTERACT;
-		Mouse    = 'Reticle';
-		System   = GENERAL;
+		Mouse    = 'Mouse & Interaction';
+		System   = 'Client Preferences';
 	};
 
 	for head, group in pairs(db.Console) do
@@ -183,17 +191,19 @@ Settings:AddProvider(function(AddSetting, GetSortIndex)
 	};
 
 	for head, group in pairs(db.Profile) do
-		local main = ProfileCategoryMap[head] or 'Controller';
+		local main = ProfileCategoryMap[head] or 'Controller & Input';
 		local list = ProfileListMap[head] or head;
 		local sort = GetSortIndex(main, list);
 		for i, data in ipairs(group) do
-			data[DP] = (data[DP] or data.data())
-			AddSetting(main, list, {
-				varID = data.path;
-				field = data;
-				sort  = sort + i;
-				type  = env.Elements.Mapper;
-			});
+			if not data.hide then
+				data[DP] = (data[DP] or data.data())
+				AddSetting(main, list, {
+					varID = data.path;
+					field = data;
+					sort  = sort + i;
+					type  = env.Elements.Mapper;
+				});
+			end
 		end
 	end
 end)
@@ -202,9 +212,8 @@ end)
 -- Binding presets and meta configuration
 -----------------------------------------------------------
 Settings:AddProvider(function(AddSetting, GetSortIndex)
-	local main, head = 'Bindings', KEY_BINDINGS_MAC;
+	local main, head = 'Controller & Input', KEY_BINDINGS_MAC;
 	local sort = GetSortIndex(main, head);
-	local list = L'Presets';
 
 	-- Toggle character bindings on/off
 	AddSetting(main, head, {
@@ -213,40 +222,16 @@ Settings:AddProvider(function(AddSetting, GetSortIndex)
 		field = { before = true };
 	})
 
-	-- Presets
-	local function AddPreset(meta, preset, readonly, key, device)
-		sort = GetSortIndex(main, head);
-		local datapoint = {
-			sort     = sort + 1;
-			type     = env.Elements.BindingPreset;
-			meta     = meta;
-			preset   = preset;
-			readonly = readonly;
-			key      = key;
-			device   = device;
-			field    = {
-				name = meta.Name;
-				list = list;
-				advd = true;
-			};
-		};
-		return datapoint, AddSetting(main, head, datapoint)
-	end
 
-	for name, device in db.Gamepad:EnumerateDevices() do
-		if name == 'PlayStation 5' then
-			AddPreset({ Name = name; Icon = CPAPI.GetAsset([[Splash\Gamepad\DS5]]); }, nil, true, name, device)
-		end
-	end
 end)
 
 -----------------------------------------------------------
 -- Bindings
 -----------------------------------------------------------
 Settings:AddProvider(function(AddSetting, GetSortIndex)
-	local main, head = 'Bindings', KEY_BINDINGS_MAC;
+	local main, head = 'Controller & Input', KEY_BINDINGS_MAC;
 	local sort = GetSortIndex(main, head);
-	local bindings = env.BindingInfo:RefreshDictionary()
+	local bindings = env.BindingInfo:GetEditorBindings()
 
 	AddSetting(main, head, {
 		sort  = sort + 1;
@@ -340,11 +325,11 @@ end);
 Settings:AddMutator(function(AddSetting, _, interface)
 	-- Enforce the sort order of the main categories.
 	
-	interface['Bindings'][KEY_BINDINGS_MAC].sort = 1;
+	interface['Controller & Input'][KEY_BINDINGS_MAC].sort = 1;
 
 	-- Add custom device select setting.
 	if CPAPI.SetSoleMainGamepad then
-        AddSetting('Controller', GENERAL, {
+        AddSetting('Controller & Input', 'Controller Setup', {
             type = env.Elements.MainGamepad;
             sort = 1;
             field = { name='Press here to set main gamepad'; list=SYSTEM };
@@ -352,13 +337,13 @@ Settings:AddMutator(function(AddSetting, _, interface)
     end
 	local deviceSelect = env.Elements.DeviceSelect;
 	local deviceSelectData = deviceSelect:Data()
-	AddSetting('Controller', GENERAL, {
+	AddSetting('Controller & Input', 'Controller Setup', {
 		varID = deviceSelectData.varID;
 		field = deviceSelectData.field;
 		type  = deviceSelect;
 		sort  = 0;
 	})
-	interface['Controller'][GENERAL].sort = 1;
+	interface['Controller & Input']['Controller Setup'].sort = 1;
 end)
 
 Settings:AddMutator(function(_, _, interface)
@@ -371,7 +356,7 @@ Settings:AddMutator(function(_, _, interface)
 	-- core settings by having them immediately visible when you open
 	-- settings (touchscreens are especially prone to this).
 	local core = SETTINGS;
-	local data = interface['Bindings'][KEY_BINDINGS_MAC];
+	local data = interface['Controller & Input'][KEY_BINDINGS_MAC];
 	table.sort(data, function(a, b)
 		if a.field.list == core and b.field.list ~= core then
 			return true;

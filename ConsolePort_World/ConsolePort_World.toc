@@ -1,5 +1,5 @@
 ## Interface: 120107, 120105, 120100, 16001
-## Version: 1.0.0
+## Version: 1.1.0
 ## X-Supported-Clients: Retail, WoW Forever
 ## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
 ## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
@@ -7,8 +7,8 @@
 ## Notes: World augmentation: quick menu, custom loot frame, ability prompts
 ## RequiredDeps: ConsolePort
 ## LoadOnDemand: 1
-## SavedVariablesPerCharacter: ConsolePortInventoryRules
-## SavedVariables: ConsolePortMarketCache, ConsolePortCleanupKeep
+## SavedVariablesPerCharacter: ConsolePortInventoryRules, ConsolePortPersonalBankIndex
+## SavedVariables: ConsolePortMarketCache, ConsolePortCleanupKeep, ConsolePortWarbankIndex
 
 ## Author: Sebastian Lindfors
 
@@ -16,6 +16,9 @@ Database.lua
 Controller\RetailServices.lua
 Controller\InventoryAutomation.lua
 Controller\Market.lua
+Controller\AdventureInventory.lua
+Controller\AdventurePanel.lua
+Controller\AdventureImmersion.lua
 
 Controller\Auras[Family].lua
 Controller\Pet.lua

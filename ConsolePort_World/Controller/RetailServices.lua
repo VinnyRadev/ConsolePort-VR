@@ -88,9 +88,10 @@ local function cancelResurrection()
 	if resurrectionTimer then resurrectionTimer:Cancel(); resurrectionTimer = nil end
 end
 
-local function resurrect()
+local function resurrect(corpse)
 	cancelResurrection()
 	if not enabled('retailResurrect') or not AcceptResurrect then return end
+	if corpse==true and health then health.ResurrectionStage('corpseInRange') end
 	local shown, lastStage
 	local function report(stage, button)
 		if health and lastStage ~= stage then health.ResurrectionStage(stage, button); lastStage = stage end
@@ -107,12 +108,13 @@ local function resurrect()
 			report('waitingForDialog')
 		elseif button:IsForbidden() then report('restricted'); return
 		else
+			if not shown then report('dialogVisible',button) end
 			shown = true
 			local available = CPAPI.Scrub(button:IsEnabled())
 			if available then
 				report(dialog, button)
 				if health then health.Attempt('resurrect', dialog) end
-				AcceptResurrect()
+				if dialog=='RECOVER_CORPSE' then RetrieveCorpse() else AcceptResurrect() end
 				return
 			end
 			report('waitingForAccept', button)
@@ -401,7 +403,7 @@ local actions = {
 	QUEST_ACCEPT_CONFIRM = acceptSharedQuest,
 	LOOT_CLOSED = invalidateLoot,
 	READY_CHECK = function() if ConfirmReadyCheck and not IsShiftKeyDown() then mark('ready'); ConfirmReadyCheck(true) end end,
-	MERCHANT_SHOW = merchant, QUEST_GREETING = greeting, GOSSIP_SHOW = function() gossip() end, RESURRECT_REQUEST = resurrect,
+	MERCHANT_SHOW = merchant, QUEST_GREETING = greeting, GOSSIP_SHOW = function() gossip() end, RESURRECT_REQUEST = function() resurrect(false) end,
 	QUEST_PROGRESS = function() if safeQuest() and IsQuestCompletable() then mark('questProgress'); CompleteQuest() end end,
 	QUEST_COMPLETE = rewardQuest,
 	QUEST_TURNED_IN = function(id)
@@ -429,6 +431,10 @@ local settings = {
 	retailQuestTurnIn = {'GOSSIP_SHOW','QUEST_GREETING','QUEST_PROGRESS','QUEST_COMPLETE','QUEST_FINISHED','QUEST_TURNED_IN'}, retailSingleGossip = {'GOSSIP_SHOW'},
 	retailResurrect = {'RESURRECT_REQUEST'},
 }
+if RetrieveCorpse and CPAPI.IsEventValid('CORPSE_IN_RANGE') then
+	table.insert(settings.retailResurrect,'CORPSE_IN_RANGE')
+	actions.CORPSE_IN_RANGE=function() resurrect(true) end
+end
 if CPAPI.IsCamelotVersion then
 	for option in pairs(settings) do
 		if not CPAPI.ForeverFeatures[option] then settings[option] = nil end
@@ -450,7 +456,7 @@ local function configure()
 	updateTalkingHead()
 end
 frame:SetScript('OnEvent',function(_,event,...)
-	if event == 'QUEST_FINISHED' or event == 'RESURRECT_REQUEST' or event == 'MAIL_SHOW' or event == 'MAIL_CLOSED' or event == 'LOOT_CLOSED' or event == 'QUEST_ACCEPT_CONFIRM'
+	if event == 'QUEST_FINISHED' or event == 'RESURRECT_REQUEST' or event == 'CORPSE_IN_RANGE' or event == 'MAIL_SHOW' or event == 'MAIL_CLOSED' or event == 'LOOT_CLOSED' or event == 'QUEST_ACCEPT_CONFIRM'
 		or event == 'BANKFRAME_CLOSED' or event == 'TALKINGHEAD_REQUESTED' or event == 'PLAYER_DEAD'
 		or not InCombatLockdown() then
 		if health then health.Handler(event) end

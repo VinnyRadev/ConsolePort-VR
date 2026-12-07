@@ -17,17 +17,6 @@ local function slotSpell(slot)
 	if kind == 'spell' and type(id) == 'number' and id > 0 then return id end
 end
 
-local function temporaryPage()
-	local bar = C_ActionBar
-	if bar and bar.HasVehicleActionBar and bar.HasVehicleActionBar() then return bar.GetVehicleBarIndex() end
-	if bar and bar.HasOverrideActionBar and bar.HasOverrideActionBar() then return bar.GetOverrideBarIndex() end
-	if bar and bar.HasTempShapeshiftActionBar and bar.HasTempShapeshiftActionBar() then return bar.GetTempShapeshiftBarIndex() end
-	if IsPossessBarVisible and IsPossessBarVisible() and bar and bar.GetBonusBarIndex then return bar.GetBonusBarIndex() end
-	return HasVehicleActionBar and HasVehicleActionBar() and GetVehicleBarIndex()
-		or HasOverrideActionBar and HasOverrideActionBar() and GetOverrideBarIndex()
-		or HasTempShapeshiftActionBar and HasTempShapeshiftActionBar() and GetTempShapeshiftBarIndex()
-end
-
 local function CreateTooltip(self)
 	TempAbility.TooltipCount = (TempAbility.TooltipCount or 0) + 1;
 	return db.Alpha.AttachTooltip(CreateFrame('GameTooltip', 'ConsolePortTempAbilityTooltip'..TempAbility.TooltipCount, self, 'GameTooltipTemplate'))
@@ -44,7 +33,7 @@ function Ability:Update()
 	if (not slots or not next(slots)) and self.actionID and slotSpell(self.actionID) == self:GetID() then
 		slots = {self.actionID}
 	end
-	local page = temporaryPage()
+	local page = db.Pager:GetTemporaryPage()
 	for _, slot in ipairs(slots or {}) do
 		local base = page and slot - (page - 1) * NUM_ACTIONBAR_BUTTONS
 		local binding = db.Actionbar.Action[base and base > 0 and base <= NUM_ACTIONBAR_BUTTONS and base or slot];
@@ -114,7 +103,7 @@ end
 do -- Vehicle and override bars
 	
 	function TempAbility:UPDATE_BONUS_ACTIONBAR()
-		local barIndex = temporaryPage()
+		local barIndex = db.Pager:GetTemporaryPage()
 		if barIndex then
 			local offset = (barIndex - 1) * NUM_ACTIONBAR_BUTTONS;
 			for i = offset + 1, offset + NUM_ACTIONBAR_BUTTONS do
@@ -134,7 +123,7 @@ function TempAbility:ACTIONBAR_SLOT_CHANGED(slot)
 		self:UPDATE_BONUS_ACTIONBAR()
 		return self:UPDATE_EXTRA_ACTIONBAR()
 	end
-	local page = temporaryPage()
+	local page = db.Pager:GetTemporaryPage()
 	if page and slot > (page - 1) * NUM_ACTIONBAR_BUTTONS and slot <= page * NUM_ACTIONBAR_BUTTONS then
 		local spell = slotSpell(slot)
 		if spell then self:AddSpell(spell, slot) end

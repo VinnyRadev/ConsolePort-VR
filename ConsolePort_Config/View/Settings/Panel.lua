@@ -49,7 +49,12 @@ function Panel:OnSubcatClicked(text, set)
 		data.checked = data.childData == set or nil;
 	end, false)
 	left:GetScrollView():ReinitializeFrames()
+	local changed = self.activeData ~= set
 	self:SetActiveCategory(text, set)
+	if changed then
+		local _, right = self:GetLists()
+		if right.ScrollBox.ScrollToBegin then right.ScrollBox:ScrollToBegin() end
+	end
 end
 
 do -- Dependency reconciliation

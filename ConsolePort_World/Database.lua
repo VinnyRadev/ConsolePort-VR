@@ -45,6 +45,7 @@ ConsolePort:AddVariables({
 		list = LOOT;
 	};
 	_('Quality of Life', SETTING_GROUP_GAMEPLAY);
+	filterPublicChat = _{Data.Bool(true); name='Filter repetitive public chat'; desc='Suppress repeated public messages from the same sender. Group, guild and private messages are preserved.'; };
 	retailCollectMail = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailCollectMail)); name = 'Open all mail on mailbox visit'; desc = 'Starts Blizzard’s Open All when the inbox is ready.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailCollectMail); };
 	retailDepositWarbound = _{Data.Bool(true); name = 'Deposit Warbound items in Warband Bank'; desc = 'Move eligible carried Warbound items when opening the Warband Bank. Hold Shift to skip this visit.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailDepositWarbound); };
 	retailDepositReagents = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailDepositReagents)); name = 'Deposit reagents on opening bank'; desc = 'Uses character-bank tabs configured for reagents.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailDepositReagents); };
@@ -61,7 +62,7 @@ ConsolePort:AddVariables({
 	retailPersonalRepair = _{Data.Bool(false); name = 'Allow repairs with personal funds'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailPersonalRepair); };
 	retailQuestTurnIn = _{Data.Bool(false); name = 'Automatically turn in completed quests'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailQuestTurnIn); };
 	retailSingleGossip = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailSingleGossip)); name = 'Automatically continue safe dialogue'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailSingleGossip); };
-	retailResurrect = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailResurrect)); name = 'Automatically accept incoming resurrection offers'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailResurrect); };
+	retailResurrect = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailResurrect)); name = 'Automatically accept resurrection and reclaim your corpse'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailResurrect); };
 	_('Quick Menu', INTERFACE_LABEL);
 	QMenuLeftButton = _{Data.Button('PAD1');
 		name = table.concat({ACCEPT, PRIMARY, KEY_BUTTON1}, ' | ');
