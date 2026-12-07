@@ -248,6 +248,8 @@ local function suppressDisconnectedRelease(button, _, down)
 	if button.discardRelease and not InCombatLockdown() then
 		button.suppressedAction = button:GetAttribute(CPAPI.ActionTypeRelease)
 		button:SetAttribute(CPAPI.ActionTypeRelease, nil)
+	elseif not button.discardRelease and CPAPI.JournalBagUse and button:GetAttribute(CPAPI.ActionTypeRelease)=='item' then
+		CPAPI.JournalBagUse(button:GetAttribute('item'))
 	end
 end
 

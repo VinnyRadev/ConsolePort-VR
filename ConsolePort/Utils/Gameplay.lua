@@ -82,11 +82,34 @@ observation('afk', UnitIsAFK, 'player')
 observation('dead', UnitIsDeadOrGhost, 'player')
 observation('combat', UnitAffectingCombat, 'player')
 
+-- Sample activity and velocity together using the same clock and invalidation
+-- generation as the single-value observations above.
+do
+	local stamp, generation, active, speed
+	function api.Gameplay.gliding()
+		local now = GetTime()
+		if stamp ~= now or generation ~= epoch then
+			active, speed = nil, nil
+			if C_PlayerInfo and C_PlayerInfo.GetGlidingInfo then
+				local gliding, _, velocity = C_PlayerInfo.GetGlidingInfo()
+				active, speed = api.Scrub(gliding, velocity)
+			end
+			stamp, generation = now, epoch
+		end
+		return active, speed
+	end
+end
+
 -- Use the native normalized mana value where it is readable. A zero-capacity
 -- resource is never low mana. Secondary mana pools matter in other forms.
 function api.IsLowMana()
 	local maxMana=api.Scrub(UnitPowerMax('player',0))
-	if maxMana and maxMana<=0 or not maxMana and api.Scrub(UnitPowerType('player'))~=0 then return false end
+	if maxMana and maxMana<=0 then return false end
+	if not maxMana then
+		local primary=api.Scrub(UnitPowerType('player'))
+		if primary~=0 then return nil end
+
+	end
 	local fraction=UnitPowerPercent and api.Scrub(UnitPowerPercent('player',0,false))
 	if fraction then return fraction<=.20 end
 	local mana=api.Scrub(UnitPower('player',0))

@@ -13,6 +13,7 @@ local settings = {
  QUEST_GREETING={'retailQuestTurnIn'}, QUEST_PROGRESS={'retailQuestTurnIn'}, QUEST_COMPLETE={'retailQuestTurnIn'},
  RESURRECT_REQUEST={'retailResurrect'},
 }
+if RetrieveCorpse and CPAPI.IsEventValid('CORPSE_IN_RANGE') then settings.CORPSE_IN_RANGE={'retailResurrect'} end
 local close = {MERCHANT_CLOSED={'repair','junk'},MAIL_CLOSED={'mail'},BANKFRAME_CLOSED={'deposit'},
  LOOT_CLOSED={'loot'},READY_CHECK_FINISHED={'ready'},QUEST_FINISHED={'quest'}}
 local stateEvents={PLAYER_TARGET_CHANGED=true,PLAYER_REGEN_DISABLED=true,GAME_PAD_CONNECTED=true,GAME_PAD_DISCONNECTED=true,PLAYER_ENTERING_WORLD=true}
@@ -26,7 +27,7 @@ local function protect(fn,...)
  if not store then return end
  local ok = pcall(fn,...)
  if not ok then
-  store.observerErrors=(store.observerErrors or 0)+1
+  store.observerErrors=(tonumber(store.observerErrors) or 0)+1
   if store.healthObserverSession~=session then
    store.healthObserverSession=session
    pcall(finding,'journal','OBSERVER_PARTIAL','Readable contract inputs','observation interrupted','insufficient evidence','JournalHealth','warning')
@@ -97,6 +98,7 @@ function checks.RESURRECT_REQUEST()
  local button=CPAPI.GetResurrectionButton()
  return button and not button:IsForbidden() and CPAPI.Scrub(button:IsEnabled())
 end
+checks.CORPSE_IN_RANGE=checks.RESURRECT_REQUEST
 function H.ResurrectionStage(stage,button)
  protect(function()
   count('resurrect',stage)
@@ -130,7 +132,7 @@ function checks.QUEST_COMPLETE()
  local choices=GetNumQuestChoices()
  return choices and choices<=1 and GetNumQuestItems()==0 and GetNumQuestCurrencies()==0 and GetQuestMoneyToGet()==0
 end
-local expected={QUEST_COMPLETE='quest',RESURRECT_REQUEST='resurrect',MERCHANT_SHOW='repair',READY_CHECK='ready',CONFIRM_SUMMON='summon'}
+local expected={CORPSE_IN_RANGE='resurrect',QUEST_COMPLETE='quest',RESURRECT_REQUEST='resurrect',MERCHANT_SHOW='repair',READY_CHECK='ready',CONFIRM_SUMMON='summon'}
 local trials={}
 local function stopTrial(name,why)
  local t=trials[name]
@@ -140,11 +142,11 @@ local function trial(name)
  local id=expected[name]
  if not id then return end
  stopTrial(name,'superseded')
- if not supported(name) or (name~='RESURRECT_REQUEST' and InCombatLockdown()) then return end
+ if not supported(name) or (id~='resurrect' and InCombatLockdown()) then return end
  local ok,eligible=pcall(checks[name])
  if not ok then count(id,'unreadable');return end
  local delay=1
- if name=='RESURRECT_REQUEST' then
+ if id=='resurrect' then
   delay=math.min(60,math.max(1,(CPAPI.Scrub(GetCorpseRecoveryDelay()) or 0)+1))
  elseif not eligible then count(id,'ineligibleOrComplete');return end
  local s=stats[id];local before=s and s.attempts or 0
@@ -153,7 +155,7 @@ local function trial(name)
   if trials[name]~=t then return end
   trials[name]=nil
   protect(function()
-   if not supported(name) or (name~='RESURRECT_REQUEST' and InCombatLockdown()) then count(id,'restricted');return end
+   if not supported(name) or (id~='resurrect' and InCombatLockdown()) then count(id,'restricted');return end
    if checks[name]() and (not stats[id] or stats[id].attempts==before) then
     -- A handler may precede the observer in the same dispatch. In that case
     -- its receipt and attempt were already recorded; never report it missing.
@@ -179,7 +181,7 @@ local function opportunity(event)
   o.timer=C_Timer.NewTimer(0,function() protect(settle,event) end)
  end
  o.total=o.total+1
- if InCombatLockdown() and event~='RESURRECT_REQUEST' and event~='MAIL_SHOW' and event~='PLAYER_DEAD'
+ if InCombatLockdown() and event~='RESURRECT_REQUEST' and event~='CORPSE_IN_RANGE' and event~='MAIL_SHOW' and event~='PLAYER_DEAD'
  and event~='TALKINGHEAD_REQUESTED' and event~='QUEST_ACCEPT_CONFIRM' then count(event,'restricted');return end
  o.eligible=o.eligible+1;count(event,'deliveryOpportunities')
 end
@@ -297,12 +299,28 @@ local function event(name,arg)
  end end
 end
 function H.Event(name,arg) protect(event,name,arg) end
+local watchingDialogs=false
+local offers={RESURRECT=true,RESURRECT_NO_TIMER=true,RESURRECT_NO_SICKNESS=true,RECOVER_CORPSE=true}
+local function nativeOffer(which)
+	if not offers[which] or not enabled('retailResurrect') then return end
+	local button,dialog=CPAPI.GetResurrectionButton()
+	if not button or dialog~=which then return end
+	count('resurrect','nativeDialogObserved')
+	local eventName=which=='RECOVER_CORPSE' and 'CORPSE_IN_RANGE' or 'RESURRECT_REQUEST'
+	if not owner then count('resurrect','listenerOwnerUnobserved');return end
+	if CPAPI.IsEventValid and not CPAPI.IsEventValid(eventName) then count('resurrect','listenerEventUnavailable');return end
+	if not registered(eventName) then issue('resurrect','OFFER_WITHOUT_LISTENER','World service subscribed to '..eventName,which,true) end
+end
 function H.Init(s,serial,v,b,f,report,note)
  store,session,frame,finding,trace=s,serial,f,report,note
  if type(s.health)~='table' or s.health.version~=v or s.health.build~=b or type(s.health.features)~='table' then
   s.health={version=v,build=b,features={}}
  end
  stats=s.health.features
+ if not watchingDialogs and hooksecurefunc and type(StaticPopup_Show)=='function' then
+  watchingDialogs=true
+  hooksecurefunc('StaticPopup_Show',function(which) if not (issecretvalue and issecretvalue(which)) and offers[which] then protect(nativeOffer,which) end end)
+ end
  local valid,checked=0,0
  for _,row in ipairs(s.records) do
   checked=checked+1

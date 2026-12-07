@@ -200,9 +200,12 @@ if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and SetUIVisibility then
 end
 
 if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
+	local communication=CreateFrame('Button','ConsolePortCommunicationRing',UIParent,'SecureHandlerClickTemplate')
+	communication:RegisterForClicks('AnyUp')
+	table.insert(Bindings.Special,{binding='CLICK ConsolePortCommunicationRing:LeftButton',name='Communication Ring'})
 	local button = CreateFrame('Button','ConsolePortContextEmotes',UIParent,'SecureHandlerClickTemplate')
 	button:RegisterForClicks('AnyUp')
-	table.insert(Bindings.Special,{binding='CLICK ConsolePortContextEmotes:LeftButton',name='Contextual Emote Ring'})
+	table.insert(Bindings.Special,{binding='CLICK ConsolePortContextEmotes:LeftButton',name='Emote Ring'})
 end
 
 if CPAPI.IsRetailVersion or (CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.smartFishingBinding) then
@@ -436,14 +439,14 @@ do -- Handle custom rings
 		if ( type(binding) == 'string' ) then
 			local name = binding:gsub(self.Custom.CustomRing, '%1')
 			return ( name ~= binding ) and
-				((tonumber(name) and L.FORMAT_RING_NUMERICAL:format(name) or name == '~Consumables' and 'Consumables' or name == 'TargetMarkers' and 'Target Markers' or name)) or nil;
+				((tonumber(name) and L.FORMAT_RING_NUMERICAL:format(name) or name == '~Consumables' and 'Consumables' or name == 'BattlePets' and 'Battle Pets' or name == '~ContextEmotes' and 'Emote Ring' or name == 'TargetMarkers' and 'Target Markers' or name)) or nil;
 		end
 	end
 
 	function Bindings:ConvertRingSetIDToDisplayName(setID)
 		return (tonumber(setID) == CPAPI.DefaultRingSetID and L.NAME_RING_UTILITY)
 			or (tonumber(setID) and L.FORMAT_RING_NUMERICAL:format(setID))
-			or (setID == '~Consumables' and 'Consumables' or setID == 'TargetMarkers' and 'Target Markers' or tostring(setID));
+			or (setID == '~Consumables' and 'Consumables' or setID == 'BattlePets' and 'Battle Pets' or setID == '~ContextEmotes' and 'Emote Ring' or setID == 'TargetMarkers' and 'Target Markers' or tostring(setID));
 	end
 
 	local function FindBindingInCollection(binding, collection)
@@ -876,9 +879,11 @@ do local function custom(id) return ([[Interface\AddOns\ConsolePort_Bar\Assets\T
 		icons.VEHICLENEXTSEAT = client 'Ability_Mount_RidingHorse'
 		icons.VEHICLEPREVSEAT = client 'Ability_Mount_RidingHorse'
 	end
+	Bindings.DefaultIcons['CLICK ConsolePortCommunicationRing:LeftButton'] = Bindings.CustomIcons.Chat
 	-- Named ring shortcuts share these defaults with nested slices and the editor.
 	-- The saved binding icon table takes precedence over every default.
 	for setID, icon in pairs({
+		['~Communication'] = Bindings.CustomIcons.Chat;
 		['~Consumables'] = client 'INV_Potion_51';
 		Smart         = client 'INV_Misc_Spyglass_03';
 		Travel        = client 'INV_Misc_Rune_01';

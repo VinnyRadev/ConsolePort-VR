@@ -5,6 +5,9 @@
 	<Script file="Pager.lua"/>
 	<Script file="Layers.lua"/>
 	<Script file="Radial.lua"/>
+	<Script file="Questie/Abandoned.lua"/>
+	<Script file="Questie/Icons.lua"/>
+	<Script file="Compatibility.lua"/>
 	<Script file="Mouse.lua"/>
 	<Script file="Movement.lua"/>
 	<Script file="DynamicCamera.lua"/>

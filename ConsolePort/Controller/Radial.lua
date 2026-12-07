@@ -777,3 +777,13 @@ db:RegisterSafeCallbacks(Radial.OnDataLoaded, Radial,
 	'Settings/radialClearFocusTime',
 	'Settings/radialClearFocusDeadzone'
 );
+-- Shared secure selection rule; each ring owns its own storage.
+CPAPI.RadialStickySelection = [[
+		local index = ...;
+		if index then
+			self::SaveStickyIndex(index)
+		else
+			index = self::GetStickyIndex()
+		end
+		return index;
+	]]

@@ -640,13 +640,14 @@ end
 -----------------------------------------------------------
 --- state management
 
-function Generic:ClearStates()
+function Generic:ClearStates(keepPrefix)
 	for state in pairs(self.state_types) do
+		if not keepPrefix or state:sub(1,#keepPrefix)~=keepPrefix then
 		self:SetAttribute(format("labtype-%s", state), nil)
 		self:SetAttribute(format("labaction-%s", state), nil)
+		self.state_types[state],self.state_actions[state]=nil,nil
+		end
 	end
-	wipe(self.state_types)
-	wipe(self.state_actions)
 end
 
 function Generic:SetStateFromHandlerInsecure(state, kind, action)
@@ -3048,7 +3049,10 @@ end
 
 Item.HasAction               = function(self) return true end
 Item.GetActionText           = function(self) return "" end
-Item.GetTexture              = function(self) return C_Item.GetItemIconByID(self._state_action) end
+Item.GetTexture              = function(self)
+	if self.GetRingToy then local _,toy=self:GetRingToy();if toy and toy.icon then return toy.icon end end
+	return C_Item.GetItemIconByID(self._state_action)
+end
 Item.GetCount                = function(self) return C_Item.GetItemCount(self._state_action, nil, true) end
 Item.GetChargeInfo           = function(self) return nil end
 Item.GetCooldownInfo         = function(self) local start, duration, enable = C_Container.GetItemCooldown(getItemId(self._state_action)) return { startTime = start, duration = duration, isEnabled = enable, modRate = 1.0, isActive = (enable and start and start > 0 and duration and duration > 0) } end
@@ -3056,7 +3060,11 @@ Item.IsAttack                = function(self) return nil end
 Item.IsEquipped              = function(self) return C_Item.IsEquippedItem(self._state_action) end
 Item.IsCurrentlyActive       = function(self) return C_Item.IsCurrentItem(self._state_action) end
 Item.IsAutoRepeat            = function(self) return nil end
-Item.IsUsable                = function(self) return C_Item.IsUsableItem(self._state_action) end
+Item.IsUsable                = function(self)
+	local toy=self.GetRingToy and self:GetRingToy()
+	if toy then return C_ToyBox.IsToyUsable(toy),false end
+	return C_Item.IsUsableItem(self._state_action)
+end
 Item.IsConsumableOrStackable = function(self) return C_Item.IsConsumableItem(self._state_action) end
 --Item.IsUnitInRange           = function(self, unit) return IsItemInRange(self._state_action, unit) end
 Item.SetTooltip              = function(self) return GameTooltip:SetHyperlink(self._state_action) end

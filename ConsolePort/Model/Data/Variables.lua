@@ -14,6 +14,7 @@ local unpack, _, db = unpack, ...; _ = CPAPI.Define; db.Data();
 db:Register('Variables', CPAPI.Callable({
 	_(GENERAL, SETTING_GROUP_SYSTEM);
 	_('Controller Immersion', SETTING_GROUP_SYSTEM);
+	automaticInputSwitching = _{Bool(false); name="Automatic Input Switching"; desc="Switch between native and controller action bars when your input changes."; };
 	companionMode = _{Bool(false); name='Companion Mode'; desc='Let a second physical controller operate a cosmetic companion from your owned battle pets. Enable using the primary controller.'; };
 	dynamicControllerLighting = _{Bool(not not CPAPI.HasGamepadLight); name = 'Dynamic Controller Lighting';
 		desc = 'Change controller light color and brightness with your gameplay state.'; hide = not CPAPI.HasGamepadLight; };
@@ -21,7 +22,7 @@ db:Register('Variables', CPAPI.Callable({
 		desc = 'Use short vibration patterns for supported gameplay events. Enabling plays a brief hardware check.'; hide = not CPAPI.HasGamepadVibration; };
 	_(GENERAL, SETTING_GROUP_SYSTEM);
 	useCharacterSettings = _{Bool(false);
-		name = 'Character Specific';
+		name = 'Use character-specific settings';
 		desc = 'Use character specific addon settings for this character.';
 		list = 'ConsolePort VR';
 	};
@@ -40,7 +41,7 @@ db:Register('Variables', CPAPI.Callable({
 		desc = 'Override class theme for interface styling.';
 		hide = true;
 	};
-	scanContainers = _{String('UIParent');
+	scanContainers = _{hide = true; personalRetained = true; String('UIParent');
 		name = 'Frame Scan Containers';
 		desc = 'Comma-separated list of container frames to scan for unit frames and action buttons.';
 		note = 'Container names are resolved from the global environment. Invalid entries are ignored; if no entry resolves, UIParent is used.';
@@ -49,34 +50,35 @@ db:Register('Variables', CPAPI.Callable({
 	--------------------------------------------------------------------------------------------------------
 	_('World Map', SETTING_GROUP_SYSTEM);
 	revealUnexploredMap = _{Bool(false); name='Reveal Unexplored Map Areas'; desc='Display native zone artwork on supported World Maps, including the smaller quest-log view. Exploration progress is unchanged.';};
+	showMissingPortals = _{Bool(false); name='Show Missing Portals'; desc='Show mapped portal entrances without an individual Blizzard marker. Select an entrance to track a waypoint.'; hide=not CPAPI.IsRetailVersion;};
 	_('Character Synchronization', SETTING_GROUP_SYSTEM);
 	syncVRBindings = _{Bool(false); name='Synchronize bindings'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
 	syncVRRings = _{Bool(false); name='Synchronize rings'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
 	syncVRCamera = _{Bool(false); name='Synchronize camera'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
 	syncVRHUD = _{Bool(false); name='Synchronize HUD'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
 	syncVRLighting = _{Bool(false); name='Synchronize lighting'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
-	syncVRVibration = _{Bool(false); name='Synchronize vibration'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
+	syncVRVibration = _{Bool(false); name='Share vibration preferences between characters'; desc='Share future changes to the vibration preference with your participating characters on this client.';};
 	syncVRTargeting = _{Bool(false); name='Synchronize targeting'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
 	syncVRMap = _{Bool(false); name='Synchronize map'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
 	syncVRPreferences = _{Bool(false); name='Synchronize preferences'; desc='Share future compatible changes between participating characters on this client. Existing values are kept on first enrollment.';};
 	_('Dynamic Camera', SETTING_GROUP_SYSTEM);
 	dc7Enabled = _{Bool(not not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera)); name = 'Enable immersive camera'; desc = 'Use ConsolePort VR situation profiles. Disable DynamicCam to give ConsolePort VR camera control.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Explore = _{Bool(true); name = 'Outdoor exploration'; desc = 'Use the exploration distance outdoors.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7ExploreDistance = _{Range(16, 1, 1, 39); name = 'Outdoor exploration distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7ExploreDistance = _{deps = { dc7Explore = true }; Range(16, 1, 1, 39); name = 'Outdoor exploration distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Indoor = _{Bool(true); name = 'Indoor exploration'; desc = 'Apply the indoor distance after the doorway delay.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7IndoorDistance = _{Range(12, 1, 1, 39); name = 'Indoor exploration distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7IndoorDistance = _{deps = { dc7Indoor = true }; Range(12, 1, 1, 39); name = 'Indoor exploration distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Mount = _{Bool(true); name = 'Ground mount'; desc = 'Use the mounted distance on the ground.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7MountDistance = _{Range(20, 1, 1, 39); name = 'Ground mount distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7MountDistance = _{deps = { dc7Mount = true }; Range(20, 1, 1, 39); name = 'Ground mount distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Flight = _{Bool(true); name = 'Flight'; desc = 'Use the flight distance while airborne in flight.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7FlightDistance = _{Range(26, 1, 1, 39); name = 'Flight distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7FlightDistance = _{deps = { dc7Flight = true }; Range(26, 1, 1, 39); name = 'Flight distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Combat = _{Bool(true); name = 'Combat'; desc = 'Only widen the view when entering combat.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7CombatDistance = _{Range(18, 1, 1, 39); name = 'Combat distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7CombatDistance = _{deps = { dc7Combat = true }; Range(18, 1, 1, 39); name = 'Combat distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Boss = _{Bool(true); name = 'Boss encounter'; desc = 'Only widen the view during an encounter.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7BossDistance = _{Range(29, 1, 1, 39); name = 'Boss encounter distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7BossDistance = _{deps = { dc7Boss = true }; Range(29, 1, 1, 39); name = 'Boss encounter distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Dialogue = _{Bool(true); name = 'NPC conversation'; desc = 'Move closer during quest or gossip conversations until you move or take control.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7DialogueDistance = _{Range(6, 1, 1, 39); name = 'NPC conversation distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7DialogueDistance = _{deps = { dc7Dialogue = true }; Range(6, 1, 1, 39); name = 'NPC conversation distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7AFK = _{Bool(not not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera)); name = 'AFK cinematic'; desc = 'Use the AFK view when safe. Input ends the cinematic.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
-	dc7AFKDistance = _{Range(20, 1, 1, 39); name = 'AFK cinematic distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
+	dc7AFKDistance = _{deps = { dc7AFK = true }; Range(20, 1, 1, 39); name = 'AFK cinematic distance'; desc = 'Target distance in yards. The client zoom limit takes precedence.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Duration = _{Range(1.2, 0.1, 0.2, 5); name = 'Transition duration'; desc = 'Seconds to move between camera distances.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Smooth = _{Bool(true); name = 'Ease in and out'; desc = 'Use a smooth start and finish. Clear for linear movement.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
 	dc7Delay = _{Range(0.5, 0.1, 0, 4); name = 'Activation delay'; desc = 'Seconds a new situation must remain active.'; hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverCamera); };
@@ -385,17 +387,17 @@ db:Register('Variables', CPAPI.Callable({
 	--------------------------------------------------------------------------------------------------------
 	_('Radial Menus', INTERFACE_LABEL);
 	--------------------------------------------------------------------------------------------------------
-	radialClearFocusMode = _{Map(1, {[1] = 'Either', [2] = 'Timeout', [3] = 'Deadzone'});
+	radialClearFocusMode = _{hide = true; personalRetained = true; Map(1, {[1] = 'Either', [2] = 'Timeout', [3] = 'Deadzone'});
 		name = 'Clear Focus Mode';
 		desc = 'How to clear focus after intercepting stick input.';
 		note = 'Timeout clears focus after a set time, deadzone clears focus when stick input is neutral.';
 	};
-	radialClearFocusTime = _{Number(1.5, 0.025);
+	radialClearFocusTime = _{hide = true; personalRetained = true; Number(1.5, 0.025);
 		name = 'Clear Focus Time';
 		desc = 'Time to clear focus after intercepting stick input, in seconds.';
 		deps = { radialClearFocusMode = function(value) return value ~= 3 end };
 	};
-	radialClearFocusDeadzone = _{Range(0, 0.0025, 0, 0.25);
+	radialClearFocusDeadzone = _{hide = true; personalRetained = true; Range(0, 0.0025, 0, 0.25);
 		name = 'Clear Focus Deadzone';
 		desc = 'Deadzone to clear focus after intercepting stick input.';
 		deps = { radialClearFocusMode = function(value) return value ~= 2 end };
@@ -411,16 +413,16 @@ db:Register('Variables', CPAPI.Callable({
 		advd = true;
 	};
 	radialPrimaryStick = _{Select('Movement', unpack(STICK_SELECT));
-		name = 'Primary Stick';
+		name = 'Default ring stick';
 		desc = 'Stick to use for main radial actions.';
 		note = 'Make sure your choice does not conflict with your bindings.';
 	};
-	petRingPrimaryStick = _{Select(DEFAULT, DEFAULT, unpack(STICK_SELECT));
+	petRingPrimaryStick = _{hide = true; personalRetained = true; Select(DEFAULT, DEFAULT, unpack(STICK_SELECT));
 		name = 'Pet Ring Stick';
 		desc = 'Stick to use for the pet ring. Default follows the radial menu primary stick.';
 		advd = true;
 	};
-	petRingPosition = _{Point {
+	petRingPosition = _{hide = true; personalRetained = true; Point {
 			point    = { Select('CENTER', 'CENTER', 'TOP', 'BOTTOM', 'LEFT', 'RIGHT', 'TOPLEFT', 'TOPRIGHT', 'BOTTOMLEFT', 'BOTTOMRIGHT') };
 			relPoint = { Select('CENTER', 'CENTER', 'TOP', 'BOTTOM', 'LEFT', 'RIGHT', 'TOPLEFT', 'TOPRIGHT', 'BOTTOMLEFT', 'BOTTOMRIGHT') };
 			x        = { Number(0, 1, true) };

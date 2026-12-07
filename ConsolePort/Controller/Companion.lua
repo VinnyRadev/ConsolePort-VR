@@ -85,9 +85,9 @@ end
 local function updateAppearanceState(now)
     if now < nextStateCheck then return end
     nextStateCheck = now + .2
-    local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost('player')
-    local flying = IsFlying and IsFlying()
-    local swimming = IsSwimming and IsSwimming()
+    local dead = CPAPI.Gameplay.dead()
+    local flying = CPAPI.Gameplay.flying()
+    local swimming = CPAPI.Gameplay.swimming()
     if not dead then phasePets[undeadFamily] = nil end
     if not flying then phasePets[flyingFamily] = nil end
     if not swimming then phasePets[aquaticFamily] = nil end

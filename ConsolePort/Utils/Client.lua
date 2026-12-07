@@ -189,11 +189,11 @@ if CPAPI.IsCamelotVersion then
 	f.hideTalkingHead = C_TalkingHead and C_TalkingHead.GetCurrentLineInfo
 end
 
--- These three native dialogs accept an incoming offer. Corpse retrieval and
--- self-resurrection use separate actions.
+-- Incoming offers and corpse recovery have distinct native actions. Never accept self-resurrection here.
 function CPAPI.GetResurrectionButton()
 	if not StaticPopup_FindVisible then return end
 	local popup = StaticPopup_FindVisible('RESURRECT_NO_TIMER') or StaticPopup_FindVisible('RESURRECT_NO_SICKNESS') or StaticPopup_FindVisible('RESURRECT')
+		or RetrieveCorpse and StaticPopup_FindVisible('RECOVER_CORPSE')
 	if popup and not popup:IsForbidden() then
 		return popup.GetButton1 and popup:GetButton1() or popup.button1, popup.which
 	end

@@ -1,5 +1,5 @@
 ## Interface: 120107, 120105, 120100, 16001
-## Version: 1.0.0
+## Version: 1.1.0
 ## X-Supported-Clients: Retail, WoW Forever
 ## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
 ## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
@@ -9,8 +9,8 @@
 
 ## Author: Sebastian Lindfors
 
-## SavedVariables: ConsolePortSettings, ConsolePortDevices, ConsolePortShared, ConsolePortBindingIcons, ConsolePortBugJournal, ConsolePortVRSync, ConsolePortVRDefaultsVersion, ConsolePortVRPendingControllerSetup, ConsolePortVRMainGamepad
-## SavedVariablesPerCharacter: ConsolePortCharacterSettings, ConsolePortUtility, ConsolePortUtilityDeprecated, ConsolePortVRTransferState, ConsolePortVRCompanion
+## SavedVariables: ConsolePortSettings, ConsolePortDevices, ConsolePortShared, ConsolePortBindingIcons, ConsolePortBugJournal, ConsolePortVRSync, ConsolePortVRDefaultsVersion, ConsolePortVRPendingControllerSetup, ConsolePortVRMainGamepad, ConsolePortVRCommunication
+## SavedVariablesPerCharacter: ConsolePortCharacterSettings, ConsolePortUtility, ConsolePortUtilityDeprecated, ConsolePortVRTransferState, ConsolePortVRCompanion, ConsolePortVRQuestHides, ConsolePortVRQuestIcons
 
 
 Libs\__manifest.xml
@@ -29,6 +29,7 @@ Controller\NativeGamepad.lua [AllowLoadGameType camelot]
 Widget\__manifest.xml
 View\__manifest.xml
 Controller\BugJournal.lua
+Controller\Communication.lua
 Controller\BatteryIcons.lua
 Controller\InputCheck.lua
 Controller\CompanionEffects.lua

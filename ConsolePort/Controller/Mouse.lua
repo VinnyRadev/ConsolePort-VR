@@ -246,6 +246,9 @@ local function contextualParent(node)
 	while node and node ~= UIParent and node ~= WorldFrame do
 		if node:IsForbidden() then return false end
 		local name = CPAPI.Scrub(node:GetName())
+		if button and name and CPAPI.CompatibilityPointerRoots and CPAPI.CompatibilityPointerRoots[name] then
+			return true, CPAPI.CompatibilityPointerRoots[name]
+		end
 		if tracking and node==tracking.Button then return 'tracking' end
 		if button and ((CPAPI.IsDockedContextControl and CPAPI.IsDockedContextControl(node))
 			or name and (abilityRoots[name] or name:match('^StanceButton%d+$') or name:match('^ShapeshiftButton%d+$')
@@ -268,7 +271,9 @@ local function contextualParent(node)
 end
 
 function Mouse:IsContextualMouseTarget(node)
-	local kind=contextualParent(node)
+	if EventToastManagerFrame and node==EventToastManagerFrame.HideButton then return 'eventToast' end
+	local kind, addon=contextualParent(node)
+	if addon then CPAPI.ObserveCompatibilityControl(addon,node) end
 	if kind then return kind end
 	if node.GetElementDescription and node:GetElementDescription() and Menu and Menu.GetManager then
 		local open = Menu.GetManager():GetOpenMenu()
@@ -718,7 +723,9 @@ end
 
 local mouseKeys={LeftButton='BUTTON1',RightButton='BUTTON2',MiddleButton='BUTTON3',Button4='BUTTON4',Button5='BUTTON5'}
 function Mouse:GLOBAL_MOUSE_DOWN(button)
-	if not self.enabled or self.desktopInput or self.nativeQueuePointer or not IsUsingMouse() or IsUsingGamepad() then return end
+	if CPAPI.JournalPointerMouseDown then CPAPI.JournalPointerMouseDown(button) end
+	if button=='RightButton' then CPAPI.JournalWorldRightDown() end
+	if (not self.enabled or self.desktopInput or self.nativeQueuePointer) and not CPAPI.HybridInput or not IsUsingMouse() or IsUsingGamepad() then return end
 	if self.lastControllerDown and GetTime()-self.lastControllerDown<.18 then return end
 	local key=mouseKeys[button]
 	if not key or not CPAPI.Scrub(IsKeyDown(key,true)) then return end
@@ -726,10 +733,14 @@ function Mouse:GLOBAL_MOUSE_DOWN(button)
 	if state and state.buttons then
 		for _,pressed in ipairs(state.buttons) do if pressed then return end end
 	end
+	if CPAPI.HybridInput then CPAPI.HybridInput(true) end
 	self:SetDesktopInput(true)
 end
 
 function Mouse:OnGamePadButtonDown(button)
+	if CPAPI.HybridInput then CPAPI.HybridInput(false,button) end
+	if not self.enabled and CPAPI.HybridInput then self.lastControllerDown=GetTime();return end
+	if CPAPI.HUDControllerActivity then CPAPI.HUDControllerActivity() end
 	CPAPI.JournalInput(button,nil,false)
 	self.lastControllerDown=GetTime()
     local gamepad=db.Gamepad
@@ -836,16 +847,22 @@ function Mouse:OnUpdate(elapsed)
 	self.elapsed = (self.elapsed or 0) + elapsed;
 	if ( self.elapsed < MOUSEOVER_THROTTLE ) then return end;
 	self.elapsed = 0;
+	if CPAPI.HybridMouseMotion then CPAPI.HybridMouseMotion() end
 	if self.RefreshContextMouse then self:RefreshContextMouse() end
 	local trackerCursor=db.Cursor
     if trackerCursor and trackerCursor.RefreshTrackerPointer then
         local _,changed=trackerCursor:RefreshTrackerPointer()
         if changed or db.Gamepad.trackerMouseReleasePending then db.Gamepad:UpdateMouseClickLayer() end
     end
-    if self.desktopInput and IsUsingGamepad() then
+    if (self.desktopInput or CPAPI.HybridAwaitPad) and IsUsingGamepad() then
 		local state=db.Gamepad:GetState()
-		for _,stick in ipairs(state and state.sticks or {}) do
-			if stick.len and stick.len>.45 then self:SetDesktopInput(false); break end
+		for i,stick in ipairs(state and state.sticks or {}) do
+			local name=db.Gamepad.Index.Stick.ID[i]
+			if (name=='Left' or name=='Right') and stick.len and stick.len>.45 then
+				if CPAPI.HybridInput then CPAPI.HybridInput(false) end
+				self:SetDesktopInput(false)
+				break
+			end
 		end
 	end
 	local cursor = db.Cursor
@@ -863,15 +880,19 @@ end
 ---------------------------------------------------------------
 -- Handler on/off
 ---------------------------------------------------------------
+function Mouse:RefreshHybridInputs()
+	local observe=self.enabled or CPAPI.HybridInput~=nil
+	if observe and CPAPI.IsEventValid('GLOBAL_MOUSE_DOWN') then self:RegisterEvent('GLOBAL_MOUSE_DOWN') else self:UnregisterEvent('GLOBAL_MOUSE_DOWN') end
+	self:EnableKeyboard(observe)
+	self:EnableGamePadButton(observe)
+end
 function Mouse:SetEnabled(enabled)
 	enabled = enabled and not CPAPI.IsNativeNavigationActive();
 	if not enabled and self.desktopInput then self:SetDesktopInput(false) end
 	self.enabled = enabled;
-	if enabled and CPAPI.IsEventValid('GLOBAL_MOUSE_DOWN') then self:RegisterEvent('GLOBAL_MOUSE_DOWN') else self:UnregisterEvent('GLOBAL_MOUSE_DOWN') end
-	self:EnableKeyboard(enabled)
+	self:RefreshHybridInputs()
 
 	if not enabled and self.SetClickChordLayer then self:SetClickChordLayer(nil) end
-	self:EnableGamePadButton(enabled)
 	if enabled then
 		db:SetCVar('GamePadCursorAutoEnable', 0)
 		db:SetCVar('CursorFreelookStartDelta', 0.001)
@@ -945,8 +966,12 @@ db:RegisterCallbacks(Mouse.OnVariableChanged, Mouse,
 );
 ---------------------------------------------------------------
 Mouse:SetScript('OnKeyDown',function(self,key)
-	if not self.enabled or not key or key:match('^PAD') or not CPAPI.Scrub(IsKeyDown(key,true)) then return end
+	if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus() then return end
+	if (not self.enabled and not CPAPI.HybridInput) or not key or key:match('^PAD') or not CPAPI.Scrub(IsKeyDown(key,true)) then return end
 	if key:match('SHIFT$') or key:match('CTRL$') or key:match('ALT$') or key:match('META$') then return end
+	if CPAPI.HybridInput then CPAPI.HybridInput(true) end
+	if not self.enabled then return end
+	CPAPI.JournalInteractKeyboard(key)
 	self:SetDesktopInput(true)
 end)
 Mouse:EnableKeyboard(false)

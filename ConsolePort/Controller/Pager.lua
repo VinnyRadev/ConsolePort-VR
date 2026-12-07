@@ -36,19 +36,22 @@ Pager:WrapScript(Pager, 'PreClick', (([[
 ---------------------------------------------------------------
 -- Action page driver
 ---------------------------------------------------------------
+local TEMPORARY_CONDITIONS = '[vehicleui] 1; [overridebar] 2; [possessbar] 3; [shapeshift] 4; '
 function Pager:GetDefaultPageCondition()
 	-- NOTE: this macro condition does not assume the correct page from the state driver.
 	-- The generic values are used to push an update to the handler, which uses a secure
 	-- replica of ActionBarController_UpdateAll to set the actual page attribute.
 	local conditionFormat = '[%s] %d; '
-	local count, cond = 0, ''
-	for i, macroCondition in ipairs({
+	local count, cond = 4, TEMPORARY_CONDITIONS
+	for _, macroCondition in ipairs({
 		----------------------------------
-		'vehicleui', 'overridebar', 'possessbar', 'shapeshift',
 		'bar:2', 'bar:3', 'bar:4', 'bar:5', 'bar:6',
 		'bonusbar:1', 'bonusbar:2', 'bonusbar:3', 'bonusbar:4', 'bonusbar:5'
 		----------------------------------
-	}) do cond = cond .. conditionFormat:format(macroCondition, i) count = i end
+	}) do
+		count = count + 1
+		cond = cond .. conditionFormat:format(macroCondition, count)
+	end
 	-- append the list for the default bar (1) when none of the conditions apply.
 	cond = cond .. (count + 1)
 	----------------------------------
@@ -117,25 +120,47 @@ end
 
 -- Header setup runs in ordinary Lua. The secure environment supplies these
 -- names directly, while current clients expose their public versions on C_ActionBar.
-local defaultQuery
+local function temporaryIndex(token)
+	local bar = C_ActionBar
+	local vehicle = bar and bar.GetVehicleBarIndex or GetVehicleBarIndex
+	local override = bar and bar.GetOverrideBarIndex or GetOverrideBarIndex
+	local shape = bar and bar.GetTempShapeshiftBarIndex or GetTempShapeshiftBarIndex
+	if token == 1 and vehicle then return vehicle() end
+	if token == 2 and override then return override() end
+	if token == 4 and shape then return shape() end
+
+	local hasVehicle = bar and bar.HasVehicleActionBar or HasVehicleActionBar
+	local hasOverride = bar and bar.HasOverrideActionBar or HasOverrideActionBar
+	local hasShape = bar and bar.HasTempShapeshiftActionBar or HasTempShapeshiftActionBar
+	if vehicle and hasVehicle and hasVehicle() then return vehicle() end
+	if override and hasOverride and hasOverride() then return override() end
+	if shape and hasShape and hasShape() then return shape() end
+end
+
+function Pager:GetTemporaryPage()
+	local token
+	if CPAPI.IsModernVersion then
+		token = tonumber((SecureCmdOptionParse(TEMPORARY_CONDITIONS .. '0')))
+	end
+	local page = temporaryIndex(token)
+	if page then return page end
+	if IsPossessBarVisible and IsPossessBarVisible() and C_ActionBar and C_ActionBar.GetBonusBarIndex then
+		return C_ActionBar.GetBonusBarIndex()
+	end
+end
+
 function Pager:GetCurrentPage()
 	local token = tonumber(SecureCmdOptionParse(self:GetPageCondition())) or 1
 	local response = self:GetPageResponse()
-	if response == DEFAULT_DRIVER_RESPONSE and C_ActionBar then
-		if not defaultQuery then
-			defaultQuery = assert(loadstring([[
-				local newstate, api = ...
-				local GetVehicleBarIndex = api.GetVehicleBarIndex or GetVehicleBarIndex
-				local GetOverrideBarIndex = api.GetOverrideBarIndex or GetOverrideBarIndex
-				local GetTempShapeshiftBarIndex = api.GetTempShapeshiftBarIndex or GetTempShapeshiftBarIndex
-				local HasVehicleActionBar = api.HasVehicleActionBar or HasVehicleActionBar
-				local HasOverrideActionBar = api.HasOverrideActionBar or HasOverrideActionBar
-				local HasTempShapeshiftActionBar = api.HasTempShapeshiftActionBar or HasTempShapeshiftActionBar
-				local GetBonusBarOffset = api.GetBonusBarOffset or GetBonusBarOffset
-				local GetActionBarPage = api.GetActionBarPage or GetActionBarPage
-			]] .. response .. '; return newstate'))
-		end
-		return defaultQuery(token, C_ActionBar)
+	if response == DEFAULT_DRIVER_RESPONSE then
+		local page = temporaryIndex(token)
+		if page then return page end
+		local bar = C_ActionBar
+		local getBonus = bar and bar.GetBonusBarOffset or GetBonusBarOffset
+		local getPage = bar and bar.GetActionBarPage or GetActionBarPage
+		local bonus = getBonus()
+		if bonus > 0 then return bonus + NUM_ACTIONBAR_PAGES end
+		return getPage()
 	end
 	return loadstring(format('local newstate = %d; %s; return newstate;', token, response))()
 end

@@ -19,6 +19,7 @@ local quest, gossip, boss, cinema, loading, moved, afkDismissed
 local cameraKeys, settings, manualDistance = {}, {}, {}
 local diveOrigin, fallStart, groundSpeed, running, movingSince, stoppedSince
 local resetting, lostControl
+local combatFromFlight
 local ranks = {Boss=5, Combat=4, Dialogue=3, Flight=2, Mount=1}
 
 local function playerAFK()
@@ -32,7 +33,7 @@ local function visible(widget)
 end
 
 local function flying()
-	return CPAPI.Gameplay.flying() or (C_PlayerInfo and C_PlayerInfo.GetGlidingInfo and C_PlayerInfo.GetGlidingInfo())
+	return CPAPI.Gameplay.flying() or (CPAPI.Gameplay.gliding())
 end
 
 local function controlledVehicle()
@@ -236,6 +237,9 @@ end
 enter = function(nextProfile, restoringAFK, commandedDistance, recoveryGoal, arriving)
 	lastZoomTime = nil
 	local outgoing=profile
+	if nextProfile=='Combat' or nextProfile=='Boss' then
+		combatFromFlight=combatFromFlight or outgoing=='Flight' or flying()
+	else combatFromFlight=nil end
 	local workProfile=nextProfile=="Fishing" or nextProfile=="Gathering"
 	local previous, timestamp = submittedDistance, submittedAt
 	stopEffects()
@@ -274,7 +278,7 @@ enter = function(nextProfile, restoringAFK, commandedDistance, recoveryGoal, arr
 	local adjustPitch=not mountTransition and not workProfile and outgoing~='Fishing' and outgoing~='Gathering' and profile~='Underwater' and profile~='Surface' and outgoing~='Underwater' and outgoing~='Surface'
 	local maxZoom = 15 * (tonumber(GetCVar('cameraDistanceMaxZoomFactor')) or 2.6)
 	goal = math.min(maxZoom, math.max(1, goal))
-	if not restoringAFK and (profile == 'Combat' or profile == 'Boss') then goal = math.max(here, goal) end
+	if not restoringAFK and not (combatFromFlight and not flying()) and (profile == 'Combat' or profile == 'Boss') then goal = math.max(here, goal) end
 	if profile == 'AFK' then
 		afkCommandedDistance = here
 		if padInput(true) then override(); return end
@@ -337,6 +341,15 @@ local function evaluate()
 	end
 	-- A pending observation does not own the camera. If the observation
 	-- reverses before the dwell deadline, keep the existing transition.
+	if (candidate=='Combat' or candidate=='Boss') and not flying() and not controlledVehicle()
+		and (profile=='Flight' or combatFromFlight) then
+		if not manual or candidate~=profile then
+			CPAPI.JournalAdventure('camera','groundedCombatTransition',profile..' to '..candidate)
+			enter(candidate)
+		end
+		combatFromFlight=nil
+		return
+	end
 	if candidate == profile then
 		pending = nil
 		if motion then motion.paused = nil else recoverDistance() end
@@ -372,11 +385,7 @@ local function restoreFov()
 end
 local function updateFov()
 	if not GetCameraFOVDefaults or not C_CVar or not C_CVar.GetCVar or not C_CVar.SetCVar then return end
-	local glide, speed
-	if C_PlayerInfo and C_PlayerInfo.GetGlidingInfo then
-		local active, _, velocity = C_PlayerInfo.GetGlidingInfo()
-		glide,speed=active,velocity
-	end
+	local glide, speed = CPAPI.Gameplay.gliding()
 	local extra=0
 	local falling=IsFalling and IsFalling()
 	local sprint=groundSpeed/(BASE_MOVEMENT_SPEED or 7)
@@ -481,6 +490,7 @@ local function readDialogue()
 end
 
 local function resetContext()
+	combatFromFlight=nil
 	activityGuid=nil
 	activity,activityOrigin,originProfile,gatherGrace,worldRecovery=nil,nil,nil,nil,nil
 	diveOrigin,fallStart,groundSpeed,running,movingSince,stoppedSince=nil,nil,0,nil,nil,nil
@@ -528,7 +538,10 @@ frame:SetScript('OnEvent', function(_, event, unit, guid)
 	elseif event == 'QUEST_FINISHED' then quest = nil
 	elseif event == 'PLAYER_STARTED_MOVING' then moved = true; if profile=='AFK' or pending=='AFK' then override() end
 	elseif event == 'GLOBAL_MOUSE_DOWN' then if profile=='AFK' or pending=='AFK' then override() end; return
-	elseif event == 'PLAYER_FLAGS_CHANGED' and unit ~= 'player' then return end
+	elseif event == 'PLAYER_FLAGS_CHANGED' then
+		if unit ~= 'player' then return end
+		CPAPI.InvalidateGameplay()
+	end
 	evaluate()
 end)
 

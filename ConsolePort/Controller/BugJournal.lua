@@ -13,6 +13,63 @@ local function plain(value, limit)
 	return type(value) == 'string' and value:sub(1, limit) or ''
 end
 
+-- The security API accepts named fields only. An object's presence in a
+-- dispatcher does not expose the security status of its frame-keyed entry.
+local function fieldOwner(object, field)
+	if not object or not issecurevariable then return 'unavailable' end
+	local ok, secure, writer = pcall(issecurevariable, object, field)
+	if not ok then return 'unavailable' end
+	if secure then return 'secure' end
+	local name = plain(writer, 80)
+	return name ~= '' and name or 'unattributed'
+end
+
+-- Sample only while this addon adopts a native Retail bar, outside combat.
+-- Field ownership is observable; C-side taint propagation is not.
+local setupEvidence={}
+local function observeBarSetup(frame,stage)
+	if not CPAPI.IsRetailVersion or not frame or frame:IsForbidden() then return end
+	local name=frame:GetName()
+	if not name then return end
+	local row=setupEvidence[name] or {}
+	setupEvidence[name]=row
+	row[stage]={visibility=fieldOwner(frame,'isShownExternal'),buttons=fieldOwner(frame,'actionButtons'),
+		layout=fieldOwner(frame,'UpdateGridLayout')}
+	if store then setupEvidence.session,setupEvidence.version=session,version;store.barSetupEvidence=setupEvidence end
+end
+local function observerFailure(reason)
+	if store then
+		store.observerErrors=(tonumber(store.observerErrors) or 0)+1
+		store.lastCaptureFailure={session=session,version=version,build=build,reason=plain(reason,256)}
+	end
+end
+
+function CPAPI.ObserveBarSetup(frame,stage)
+	local ok,reason=pcall(observeBarSetup,frame,stage)
+	if not ok then observerFailure(reason) end
+end
+
+local function barEvidence(target, method)
+	local evidence = {target=target, method=method, combat=InCombatLockdown()}
+	if target then
+		local button = _G[target]
+		evidence.global = fieldOwner(_G, target)
+		if button then
+			for _, field in ipairs({'action', 'Update', 'UpdatePressAndHoldAction', 'isShownExternal', 'actionButtons', 'UpdateGridLayout'}) do
+				evidence[field] = fieldOwner(button, field)
+			end
+		end
+	end
+	evidence.stanceLayout = fieldOwner(StanceBar, 'UpdateGridLayout')
+	evidence.layout = fieldOwner(EditModeManagerFrame, 'UpdateActionBarLayout')
+	evidence.eventFrames = fieldOwner(ActionBarActionEventsFrame, 'frames')
+	evidence.updateFrames = fieldOwner(ActionBarButtonUpdateFrame, 'frames')
+	local parent=target and (target:match('^(MultiBar%w-)Button') or target:match('^ActionButton%d+$') and 'MainActionBar')
+	local setup=setupEvidence[target] or setupEvidence[parent]
+	if setup then evidence.setupBefore=setup.before;evidence.setupAfter=setup.after;evidence.setupSession=session end
+	return evidence
+end
+
 local sources={UnitHotkeys='targeting',Targetring='targeting',Mouse='mouse',Cursor='navigation',DynamicCamera='camera',
 	Cluster='actionbar/hud',Manager='actionbar/hud',Companion='companion',CompanionModel='companion',GamepadLight='feedback',BatteryIcons='feedback',
 	FeedbackDevices='controller',Input='input',Layers='bindings',ConfigTransfer='configuration',Presets='rings',
@@ -22,6 +79,25 @@ local function record(message, stack)
 	message = plain(message, 2048)
 	if message == '' then return end
 	local row = index[message]
+	local first = not row
+	if first then
+		if #store.errors >= 100 then
+			local old=table.remove(store.errors,1)
+			if index[old.message]==old then index[old.message]=nil end
+		end
+		row={message=message,stack=plain(stack,8192),session=session,version=version,
+			build=build,first=time(),last=time(),count=1}
+		store.errors[#store.errors+1]=row
+		index[message]=row
+	else
+		row.count=(tonumber(row.count) or 0)+1
+		row.last=time()
+		row.lastSession=session
+	end
+	if first and not stack then
+		stack=plain(debugstack(4,24,8),8192)
+		row.stack=stack
+	end
 	local source = message:match('([%w_/-]+%.lua:%d+)') or message:match('^(ADDON_ACTION_%u+)') or 'Lua handler'
 	source=source:sub(-128)
 	local own=message:match('ConsolePort[%w_]*[/\\]')
@@ -32,35 +108,91 @@ local function record(message, stack)
 	local owner,action=message:match('^ADDON_ACTION_%u+ (%S+) (%S+)$')
 	local ours=owner=='ConsolePort' or owner and owner:match('^ConsolePort_%w+$')
 	local nativeBagUse=restricted and ours and (action=='UseContainerItem()' or action=='C_Container.UseContainerItem()')
-	local outfitDenied=restricted and ours and (action=='AddNewOutfit()' or action=='C_TransmogOutfitInfo.AddNewOutfit()')
+	local outfitSwitch=restricted and ours and (action=='ChangeToOutfit()' or action=='C_TransmogOutfitInfo.ChangeToOutfit()')
+	local outfitDenied=outfitSwitch or restricted and ours and (action=='AddNewOutfit()' or action=='C_TransmogOutfitInfo.AddNewOutfit()')
 	local queueDenied=restricted and ours and action=='JoinBattlefield()'
-	local failed=relayMutation or nativeBagUse or outfitDenied or queueDenied
-	if type(stack)=='string' and stack:find('AreaPOIDataProvider.lua',1,true) and stack:find('GameTooltip_AddWidgetSet',1,true) then subsystem='map tooltip' end
-	if relayMutation then subsystem='navigation' elseif nativeBagUse then subsystem='inventory' elseif outfitDenied then subsystem='transmog' elseif queueDenied then subsystem='pvp queue' end
+	local tabDenied=restricted and owner=='ConsolePort_Cursor' and (action=='SetTab()' or action=='C_EncounterJournal.SetTab()')
+	local barButton, method
+	if restricted and (owner=='ConsolePort_Bar' or owner=='ConsolePort_Cursor') and action then
+		barButton, method=action:match('^(%w+):(%w+)%(%)$')
+	end
+	local nativeBar=barButton and (barButton=='MainActionBar' or barButton=='StanceBar'
+		or barButton:match('^StanceButton%d+$') or barButton:match('^StanceBarButtonContainer%d+$')
+		or barButton=='ExtraAbilityContainer' or barButton=='ExtraActionBarFrame' or barButton:match('^OverrideActionBarButton%d+$')
+		or barButton:match('^ActionButton%d+$') or barButton:match('^MultiBar%w+$'))
+	local cooldown=message:find('ActionButton.lua',1,true) and message:find('SetCooldown',1,true)
+	if nativeBar or cooldown then subsystem='native action bar' end
+	local mapDenied=restricted and ours and (action=='Frame:SetPropagateMouseClicks()'
+		or action=='Frame:SetPassThroughButtons()' or action=='Button:SetPassThroughButtons()')
+		and type(stack or row.stack)=='string' and (stack or row.stack):find('Blizzard_MapCanvas',1,true)
+	if mapDenied then subsystem='map input' end
+	local failed=mapDenied or nativeBar or relayMutation or nativeBagUse or outfitDenied or queueDenied or tabDenied
+	if not stack and (message:find('UIWidget',1,true) or message:find('FrameUtil.lua',1,true)) then
+		stack=plain(debugstack(4,24,8),8192)
+	end
+	local tooltipStack=stack or row.stack
+	if type(tooltipStack)=='string' then
+		if tooltipStack:find('AreaPOIDataProvider.lua',1,true) and (tooltipStack:find('GameTooltip_AddWidgetSet',1,true) or tooltipStack:find('AddSuppressedPinsToTooltip',1,true)) then subsystem='map tooltip'
+		elseif tooltipStack:find('Blizzard_SharedTalentFrameTemplates.lua',1,true) and tooltipStack:find('GameTooltip_AddWidgetSet',1,true) then subsystem='talent tooltip' end
+	end
+	if relayMutation or tabDenied then subsystem='navigation' elseif nativeBagUse then subsystem='inventory' elseif outfitDenied then subsystem='transmog' elseif queueDenied then subsystem='pvp queue' end
 	local sample=CPAPI.JournalFinding(subsystem,restricted or warning or 'LUA_ERROR','No runtime error or blocked action',source,
 		failed and 'confirmed failure' or restricted and 'expected restriction' or warning and 'insufficient evidence' or 'confirmed failure',source,(restricted and not failed) and 'information' or 'error',message)
-	if sample or not row then stack=plain(stack or debugstack(4,24,8),8192) end
+	if sample then stack=plain(stack or debugstack(4,24,8),8192) end
 	if sample then
 		sample.stack=stack
+		if nativeBar or cooldown then
+			sample.nativeBar=barEvidence(barButton,method)
+			if cooldown then
+				sample.nativeBar.updateCooldown=fieldOwner(_G,'ActionButton_UpdateCooldown')
+				sample.nativeBar.updateMethod=fieldOwner(ActionBarActionButtonMixin,'Update')
+			end
+		end
+		if subsystem=='map tooltip' or subsystem=='talent tooltip' or mapDenied then
+			local owner=GameTooltip and GameTooltip:GetOwner()
+			local ownerType=owner and not owner:IsForbidden() and plain(owner:GetObjectType(),40)
+			sample.mapContext={map=WorldMapFrame and WorldMapFrame.GetMapID and CPAPI.Scrub(WorldMapFrame:GetMapID()),
+				tooltipOwner=ownerType,template=ownerType and plain(CPAPI.Scrub(owner.pinTemplate),80) or nil,
+				controllerHover=type(tooltipStack)=='string' and tooltipStack:find('OnEnterNode',1,true)~=nil}
+		end
+		if mapDenied then
+			sample.mapInput={combat=InCombatLockdown(),pinAcquire=fieldOwner(WorldMapFrame,'AcquirePin'),
+				refresh=fieldOwner(WorldMapFrame,'RefreshAllDataProviders'),pools=fieldOwner(WorldMapFrame,'pinPools'),
+				acquireHandler=fieldOwner(SuperTrackablePinMixin,'OnAcquired'),passthrough=fieldOwner(MapCanvasPinMixin,'CheckMouseButtonPassthrough'),
+				mapCommand=fieldOwner(_G,'ToggleQuestLog')}
+			-- Record the native opening route and ownership of the fields it actually used.
+			-- A blocked native call does not identify which addon first tainted the chain.
+			sample.mapInput.nativeQuestBinding=stack and stack:find('[TOGGLEQUESTLOG]',1,true)~=nil
+			sample.mapInput.provider=stack and stack:match('/([%w_]+DataProvider)%.lua')
+			sample.mapInput.onMapChanged=fieldOwner(WorldMapFrame,'OnMapChanged')
+			sample.mapInput.setMapID=fieldOwner(WorldMapFrame,'SetMapID')
+			sample.mapInput.providers=fieldOwner(WorldMapFrame,'dataProviders')
+			if CPAPI.JournalMapInputSnapshot then
+				local ok,state=pcall(CPAPI.JournalMapInputSnapshot)
+				if ok then sample.mapInput.inputAtBlock=state end
+			end
+			local held=ConsolePortBugJournal and ConsolePortBugJournal.heldMap
+			if held and held.session==ConsolePortBugJournal.session and not held.closed then
+				sample.mapInput.square=held.releasePhase;sample.mapInput.chord=held.chord
+			end
+		end
 		if (nativeBagUse or outfitDenied or queueDenied) and CPAPI.JournalDeniedContext then
 			sample.interaction=CPAPI.JournalDeniedContext(subsystem)
+			if nativeBagUse then
+				local hits=GetMouseFoci and GetMouseFoci()
+				local node=hits and hits[1] or GetMouseFocus and GetMouseFocus()
+				local evidence={handler=fieldOwner(_G,'ContainerFrameItemButton_OnClick'),
+					useAPI=fieldOwner(C_Container,'UseContainerItem'),toggle=fieldOwner(_G,'ToggleAllBags')}
+				if node and not node:IsForbidden() and node.GetSlotAndBagID then
+					for _,key in ipairs({'bagID','GetBagID','GetID','GetSlotAndBagID','OnClick'}) do
+						evidence[key]=fieldOwner(node,key)
+					end
+				end
+				sample.bagSecurity=evidence
+			end
 		end
 	end
-	if row then
-		row.count = row.count + 1
-		row.last = time()
-		row.lastSession=session
-		return
-	end
-	if #store.errors >= 100 then
-		local old = table.remove(store.errors, 1)
-		if index[old.message] == old then index[old.message] = nil end
-	end
-	row = {message=message, stack=stack,
-		session=session, version=version, build=build, first=time(), last=time(), count=1}
-	store.errors[#store.errors+1] = row
-	index[message] = row
-	if db('vrBugSound') and GetTime() >= nextSound and CPAPI.AllowFeedback('journal',2,'sound',.6) then
+	if first and db('vrBugSound') and GetTime() >= nextSound and CPAPI.AllowFeedback('journal',2,'sound',.6) then
 		nextSound = GetTime() + 5
 		PlaySound(SOUNDKIT.RAID_WARNING, 'Master')
 	end
@@ -70,11 +202,8 @@ local function capture(message, stack)
 	if current then return end
 	current = true
 	local ok,reason=pcall(record, message, stack)
-	if not ok and store then
-		store.observerErrors=(store.observerErrors or 0)+1
-		store.lastCaptureFailure={session=session,version=version,build=build,reason=plain(reason,256)}
-	end
 	current = false
+	if not ok then observerFailure(reason) end
 end
 
 function CPAPI.RecordDiagnostic(line)
@@ -172,6 +301,7 @@ local function initialize()
 	session = (tonumber(store.session) or 0)+1
 	store.session = session
 	version = C_AddOns.GetAddOnMetadata(addon,'Version') or '?'
+	if next(setupEvidence) then setupEvidence.session,setupEvidence.version=session,version;store.barSetupEvidence=setupEvidence end
 	build = select(2,GetBuildInfo())
 	if BugGrabber and BugGrabber.GetErrorByID and EventRegistry and EventRegistry.RegisterCallback then
 		EventRegistry:RegisterCallback('BugGrabber.BugGrabbed',function(_, id)
@@ -190,8 +320,8 @@ local function initialize()
 	end
 	local icon = CPAPI.GetMinimapButton()
 	icon:SetHighlightTexture('Interface\\Buttons\\ButtonHilight-Square','ADD')
-	local ok=pcall(CPAPI.InitJournalDiagnostics,store,session,version,build,icon)
-	if not ok then store.observerErrors=(store.observerErrors or 0)+1 end
+	local ok,reason=pcall(CPAPI.InitJournalDiagnostics,store,session,version,build,icon)
+	if not ok then observerFailure(reason) end
 	icon:SetScript('OnClick',function(_,button)
 		if button=='LeftButton' and IsShiftKeyDown() then CPAPI.StartJournalReproduction() else open() end
 	end)
@@ -210,11 +340,12 @@ frame:SetScript('OnEvent',function(self,event,a,b)
 	elseif event=='LUA_WARNING' then
 		capture('LUA_WARNING '..plain(a,2048))
 	else
-		if (event=='ADDON_ACTION_BLOCKED' or event=='ADDON_ACTION_FORBIDDEN') and CPAPI.JournalHealth
-			and plain(b,512):find('AcceptResurrect',1,true) and plain(a,128):match('^ConsolePort') then
-			CPAPI.JournalHealth.ResurrectionBlocked()
-		end
 		capture(event..' '..plain(a,128)..' '..plain(b,512))
+		if (event=='ADDON_ACTION_BLOCKED' or event=='ADDON_ACTION_FORBIDDEN') and CPAPI.JournalHealth
+			and (plain(b,512):find('AcceptResurrect',1,true) or plain(b,512):find('RetrieveCorpse',1,true)) and plain(a,128):match('^ConsolePort') then
+			local ok,reason=pcall(CPAPI.JournalHealth.ResurrectionBlocked)
+			if not ok then observerFailure(reason) end
+		end
 	end
 end)
 SLASH_CPBUGJOURNAL1='/cpbugs'

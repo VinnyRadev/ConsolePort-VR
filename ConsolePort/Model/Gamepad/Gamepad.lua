@@ -599,7 +599,7 @@ if CPAPI.IsRetailVersion then
 	end
 
 	db:RegisterCallbacks(function(self)
-		if next(layers) then self:UpdateMouseClickLayer() end
+		if self.Mouse.PointerKeys and next(self.Mouse.PointerKeys) then self:UpdateMouseClickLayer() end
 	end, GamepadAPI,
 		'OnLayerChanged', 'OnCursorShow', 'OnCursorHide')
 	db:RegisterCallback('OnControllerDisconnected', function() Apply('') end)

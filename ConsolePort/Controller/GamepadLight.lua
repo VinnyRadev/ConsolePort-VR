@@ -35,11 +35,8 @@ local function factionLight(faction)
 end
 local wasDead, reviveUntil, swimming, gliding, speed
 local function flight()
-	if C_PlayerInfo and C_PlayerInfo.GetGlidingInfo then
-		local active, _, velocity = C_PlayerInfo.GetGlidingInfo()
-		return clean(active), clean(velocity) or 0
-	end
-	return false, 0
+	local active, velocity = CPAPI.Gameplay.gliding()
+	return active or false, velocity or 0
 end
 local lightFrame, lit, animation, pattern, lastColor, start, waterCheck, submerged
 local configureTravel
@@ -163,11 +160,11 @@ local function lowHealth()
 end
 
 local mountedForLight
-local function chooseLight()
+local function chooseLight(lowMana)
 	if tier == 3 then return pink end
 	if clean(CPAPI.Gameplay.dead()) then return ghost end
 	if lowHealth() then return health end
-	if CPAPI.IsLowMana() then return purple end
+	if lowMana then return purple end
 	if submerged then return cyan end
 	if InCombatLockdown() then return combatColor end
 	if reviveUntil and GetTime() < reviveUntil then return revived end
@@ -212,9 +209,17 @@ tickLight = function()
 	end
 end
 
+local previousMana,previousManaPattern
 refreshLight = function()
 	mountedForLight = CPAPI.Gameplay.mounted()
-	local nextPattern = chooseLight()
+	local mana=CPAPI.IsLowMana()
+	local nextPattern=chooseLight(mana)
+	local readable=mana==nil and 'unreadable' or mana and 'belowThreshold' or 'aboveOrNoPool'
+	local decision=mana and stateNames[nextPattern] or nil
+	if readable~=previousMana or decision~=previousManaPattern then
+		previousMana,previousManaPattern=readable,decision
+		if CPAPI.JournalAdventure then CPAPI.JournalAdventure('manaWarning',readable,decision) end
+	end
 	local factionPattern = nextPattern == alliance or nextPattern == horde or nextPattern == white
 	if welcomePending and connected() and UnitFactionGroup('player') then
 		welcomePending=nil
@@ -571,6 +576,13 @@ local function resolveItem(id)
 	local _, spell=C_Item.GetItemSpell(id)
 	if spell then spells[spell]='hearth'; unresolved[id]=nil end
 end
+db:RegisterCallback('OnAdventureDiscovery',function()
+	if lightEnabled and animation and not portalUntil and not InCombatLockdown()
+		and CPAPI.AllowFeedback(travelPulse,2,'light',.25) then
+		portalUntil=GetTime()+.65
+		refreshLight()
+	end
+end,travelFrame or {})
 local lastArrival
 local function arrival()
 	local now=GetTime()
