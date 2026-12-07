@@ -204,6 +204,14 @@ function Hooks:GetSpecialClickHandler(node)
 end
 
 function Hooks:GetCancelClickHandler(node)
+	local flyout=EquipmentFlyoutFrame
+	if flyout and flyout:IsVisible() and EquipmentFlyout_Hide and node then
+		local current=node
+		while current and current~=UIParent and not current:IsForbidden() do
+			if current==flyout then return EquipmentFlyout_Hide end
+			current=current:GetParent()
+		end
+	end
 	return node and (node.OnCancelClick or node:GetAttribute(env.Attributes.CancelClick));
 end
 

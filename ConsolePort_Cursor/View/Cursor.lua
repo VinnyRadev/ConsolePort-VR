@@ -311,6 +311,7 @@ db:RegisterCallback('OnDesktopInputChanged',function(self,desktop)
 end,Cursor)
 
 function Cursor:OnStackChanged(hasFrames)
+	if hasFrames and CPAPI.JournalPointerWindow then CPAPI.JournalPointerWindow('interface') end
 	if db.Mouse and db.Mouse.desktopInput then
 		-- A changed panel stack can put a dialog above the previously focused row.
 		self.inputNode,self.inputOwner=nil,nil
@@ -441,6 +442,9 @@ end
 function Cursor:Release()
 	if self.releasing then return end
 	self.releasing = true
+	if self.LeaveAltarChoicesUnless then self:LeaveAltarChoicesUnless(nil) end
+	if self.LeaveFolioChoicesUnless then self:LeaveFolioChoicesUnless(nil) end
+	if self.UpdateContextGuidance then self:UpdateContextGuidance(nil) end
 	self:SyncCharacterControls(nil)
 	if self.ClearInterfaceTabs then self:ClearInterfaceTabs() end
 	if self.pointerOwner then self:ReleaseNativePointer() end
@@ -961,7 +965,11 @@ local function characterNeighbor(node,key)
 end
 
 function Cursor:Navigate(key)
+	if self.NavigateEquipmentFlyout and self:NavigateEquipmentFlyout(Node.GetNavigationKey(key)) then return end
+	local panel=ConsolePortAdventurePanel
+	if panel and panel.NavigateBank and panel.NavigateBank(self:GetCurrentNode(),Node.GetNavigationKey(key)) then return end
 	local root = self.foreverModal or BankFrame and bankFocusRoot()
+	if not root and ConsolePortSpellMenu and ConsolePortSpellMenu:IsVisible() and belongsTo(self:GetCurrentNode(),ConsolePortSpellMenu) then root=ConsolePortSpellMenu end
 	if root then
 		Node(root)
 		local current = Node.NavigateToArbitraryCandidate(self.Cur, self.Old, self:GetCenter())
@@ -1039,6 +1047,25 @@ function Cursor:AttemptSelectNode()
 	if self:IsShown() and not self:InCombat() then self:SetBasicControls() end
 end
 
+-- Use the same spatial candidate search as the talent UI. Fall through at the
+-- tree edge so native confirmations and the overlay close control stay reachable.
+local function folioDirection(cursor,tree,key)
+	Node(tree)
+	local candidate,changed=Node.NavigateToBestCandidateV3(cursor.Cur,key)
+	if not changed or not candidate or not candidate.node or candidate.node==cursor:GetCurrentNode() then return end
+	local target,moved=cursor:SetCurrent(candidate)
+	if not moved or not target or target.node~=candidate.node then return end
+	local b=target.node
+	local view=tree.ButtonsParent
+	if view and tree.AdjustPanOffset and b:GetLeft() and view:GetLeft() then
+		local factor=view:GetEffectiveScale()/b:GetEffectiveScale()
+		local x=math.min(0,b:GetLeft()-view:GetLeft()*factor)+math.max(0,b:GetRight()-view:GetRight()*factor)
+		local y=math.max(0,view:GetBottom()*factor-b:GetBottom())+math.min(0,view:GetTop()*factor-b:GetTop())
+		if x~=0 or y~=0 then tree:AdjustPanOffset(x/factor,y/factor) end
+	end
+	return target,true
+end
+
 function Cursor:Input(key, caller, isDown)
 	local target, changed
 	if isDown and key then
@@ -1046,7 +1073,14 @@ function Cursor:Input(key, caller, isDown)
 			if not self:Refresh() then return end
 		end
 		if not self:AttemptDragStart() then
-			target, changed = self:Navigate(key)
+			local origin=self.folioTree and self.folioTree:IsVisible() and self:GetCurrentNode()
+			local inTree=origin and belongsTo(origin,self.folioTree)
+			if inTree then target,changed=folioDirection(self,self.folioTree,key) end
+			if not target then target,changed=self:Navigate(key) end
+			if inTree then
+				CPAPI.JournalAdventure('folio','direction',Node.GetNavigationKey(key))
+				CPAPI.JournalAdventure('folio',self:GetCurrentNode()~=origin and 'focusMoved' or 'focusStationary')
+			end
 			if target and target.trackOwner and not changed and self.boundNode == target.node then return end
 		end
 	elseif self:IsDynamicControl(key) then
@@ -1212,7 +1246,7 @@ do	local function IsDisabledButton(node)
 				if TooltipUtil.ShouldDoItemComparison(GameTooltip) then GameTooltip_ShowCompareItem(GameTooltip) end
 			else
 				if BankFrame and Hooks:GetBankSettingsTab(node) then Hooks:WatchBankTabTooltip(node) end
-				env.ExecuteScript(node, 'OnEnter')
+				if not (self.EnterAltarChoice and self:EnterAltarChoice(node) or self.EnterFolioChoice and self:EnterFolioChoice(node)) then env.ExecuteScript(node, 'OnEnter') end
 			end
 			self.enteringNode = entering
 			if (CPAPI.IsRetailVersion or (CPAPI.IsCamelotVersion and not CPAPI.IsNativeNavigationActive())) and serial == self.selectionSerial and self.hoveredNode == node and Node.IsRelevant(node) then
@@ -1265,6 +1299,8 @@ function Cursor:SelectAndPosition(node, object, super, newMove, automatic)
 	self.selectionSerial = serial
 	if self.hoveredNode ~= node then self:OnLeaveNode(self.hoveredNode) end
 	if self.selectionSerial ~= serial or self:GetCurrentNode() ~= node then return self.boundNode end
+	if self.LeaveAltarChoicesUnless then self:LeaveAltarChoicesUnless(node) end
+	if self.LeaveFolioChoicesUnless then self:LeaveFolioChoicesUnless(node) end
 	if reposition and Node.IsRelevant(node) then self:SetPosition(node) end
 	if self.selectionSerial ~= serial then return self.boundNode end
 	return self:Select(node, object, super, newMove, automatic, serial)
@@ -1301,9 +1337,11 @@ function Cursor:Select(node, object, super, triggerOnEnter, automatic, serial)
 	);
 	if self.selectionSerial ~= serial then return self.boundNode end
 	if PetBattleFrame and (CPAPI.IsRetailVersion or (CPAPI.IsCamelotVersion and not CPAPI.IsNativeNavigationActive())) then self:SetPetShortcuts(node) end
+	if self.boundNode~=node and CPAPI.CompatibilityFocus then CPAPI.CompatibilityFocus(node) end
 	self.boundNode = node
     self:SyncCharacterControls(node)
 	if self.UpdateInterfaceTabs then self:UpdateInterfaceTabs(node) end
+	if self.UpdateContextGuidance then self:UpdateContextGuidance(node) end
 	return node
 end
 
@@ -1342,7 +1380,8 @@ local function UsableBagItem(node)
 	if not bag or bag<0 or bag>bagLimit then return end
 	local id=CPAPI.Scrub(C_Container.GetContainerItemID(bag,slot))
 	local class=id and select(6,C_Item.GetItemInfoInstant(id))
-	if (class==0 or class==12) and CPAPI.Scrub(C_Item.GetItemSpell(id)) then return id end
+	local housing=CPAPI.IsRetailVersion and Enum and Enum.ItemClass and Enum.ItemClass.Housing
+	if class==0 or (class==8 or class==12 or class==15 or housing and housing==class) and CPAPI.Scrub(C_Item.GetItemSpell(id)) then return id end
 end
 local foreverVendor = CPAPI.IsCamelotVersion and bagLimit and C_Container and C_Container.GetContainerItemInfo
 	and C_Item and C_Item.GetItemGUID and ItemLocation and ItemLocation.CreateFromBagAndSlot;
@@ -1480,16 +1519,25 @@ if CPAPI.IsRetailVersion then
 		end
 	end
 
+	local function pointerRecipient(node)
+		local visible = CPAPI.Scrub(node:IsVisible())
+		if visible == nil then return nil end
+		if not visible then return false end
+		return CPAPI.Scrub(node:IsMouseClickEnabled())
+	end
+
     function Cursor:RefreshTrackerPointer()
         local keys=db.Gamepad.Mouse.PointerKeys
         local tracker=ObjectiveTrackerFrame
         local hovered, trackerRoute
-        if keys and tracker and tracker:IsVisible() and (tracker:IsMouseOver() or (Menu and Menu.GetManager and Menu.GetManager():GetOpenMenu())) and
+        if keys and tracker and CPAPI.Scrub(tracker:IsVisible()) and (CPAPI.Scrub(tracker:IsMouseOver()) or (Menu and Menu.GetManager and Menu.GetManager():GetOpenMenu())) and
             not InCombatLockdown() and not self.pointerOwner and not db.Mouse.nativeQueuePointer and
             not Stack:IsCursorObstructed() and db.Gamepad:IsMousePointerActive() then
             for _,hit in ipairs(GetMouseFoci()) do
                 if hit:IsForbidden() or hit==UIParent or hit==WorldFrame then break end
-                if hit:IsVisible() and hit:IsMouseClickEnabled() then
+                local clickable=pointerRecipient(hit)
+                if clickable==nil then break end
+                if clickable then
                     if IsTrackerRecipient(hit) then
                         hovered=keys
                         trackerRoute=hit:IsProtected() and 'hardware' or 'tracker'
@@ -1503,7 +1551,9 @@ if CPAPI.IsRetailVersion then
             and not db.Mouse.nativeQueuePointer and not Stack:IsCursorObstructed() and db.Gamepad:IsMousePointerActive() then
             for _,hit in ipairs(GetMouseFoci()) do
                 if hit:IsForbidden() or hit==UIParent or hit==WorldFrame then break end
-                if hit:IsVisible() and hit:IsMouseClickEnabled() then
+                local clickable=pointerRecipient(hit)
+                if clickable==nil then break end
+                if clickable then
                     local kind=db.Mouse:IsContextualMouseTarget(hit)
                     if kind then hudKeys=db.Gamepad.Mouse.HUDKeys end
                     if kind=='ability' then ability=hit end
@@ -1529,12 +1579,17 @@ if CPAPI.IsRetailVersion then
 		-- actual click recipient. A disabled button still occludes its siblings.
 		for _, node in ipairs(GetMouseFoci()) do
 			if node:IsForbidden() or node == UIParent or node == WorldFrame then return end
-			if node:IsVisible() and node:IsMouseClickEnabled() then
+			local clickable=pointerRecipient(node)
+			if clickable==nil then return end
+			if clickable then
 				local popup = TransmogFrame and TransmogFrame.OutfitPopup
 				local collection = TransmogFrame and TransmogFrame.OutfitCollection
 				local parent = node.GetParent and node:GetParent()
 				local dialog = parent and parent.GetParent and parent:GetParent()
-				if (HonorFrame and HonorFrame.type == 'specific' and node == HonorFrame.QueueButton)
+				if (CPAPI.IsRetailVersion and dialog and dialog.ButtonContainer and dialog.ButtonContainer==parent and dialog.IsForbidden and not dialog:IsForbidden() and CPAPI.Scrub(dialog.which)
+					and dialog.ButtonContainer==parent and dialog.GetButton1 and node.GetID and node:GetName() and _G[node:GetName()]==node)
+					or (dialog and dialog.which=='CONFIRM_UPGRADE_ITEM' and dialog.GetButton1 and node==dialog:GetButton1())
+					or (HonorFrame and HonorFrame.type == 'specific' and node == HonorFrame.QueueButton)
 					or (collection and node == collection.PurchaseOutfitButton)
 					or (popup and popup.BorderBox and node == popup.BorderBox.OkayButton
 						and IconSelectorPopupFrameModes and popup.mode == IconSelectorPopupFrameModes.New)
@@ -1709,6 +1764,7 @@ if CPAPI.IsRetailVersion then
 				return
 			end
 			local allowed = MayClick()
+			if EventToastManagerFrame and node==EventToastManagerFrame.HideButton and Cursor.ObserveToastPress then Cursor:ObserveToastPress(node,allowed,click) end
 			CPAPI.JournalEvent('mouse',allowed and 'dispatch permitted' or 'restricted',click,route)
 			if allowed then
 				handled[click] = true
@@ -1922,6 +1978,24 @@ function Cursor:SetClickButtonsForNode(node, macroReplacement, isClickable)
 			if name and _G[name] == node then outfitAccept = name end
 		end
 	end
+	local parent=node.GetParent and node:GetParent()
+	local dialog=parent and not parent:IsForbidden() and parent.GetParent and parent:GetParent()
+	local upgradePopup=dialog and not dialog:IsForbidden() and CPAPI.Scrub(dialog.which)=='CONFIRM_UPGRADE_ITEM' and dialog
+		or parent and not parent:IsForbidden() and CPAPI.Scrub(parent.which)=='CONFIRM_UPGRADE_ITEM' and parent
+	if upgradePopup and upgradePopup.GetButton1 and upgradePopup:GetButton1()==node then
+		local name=node:GetName()
+		if name and _G[name]==node then outfitAccept=name end
+	end
+	local nativePopupButton=CPAPI.IsRetailVersion and dialog and not dialog:IsForbidden()
+		and CPAPI.Scrub(dialog.which) and dialog.GetButton1 and dialog.ButtonContainer==parent and node.GetID and node:GetID() and node:GetName()
+	if nativePopupButton and _G[nativePopupButton]~=node then nativePopupButton=nil end
+	local corpsePopup=parent and not parent:IsForbidden() and CPAPI.Scrub(parent.which)=='RECOVER_CORPSE' and parent
+		or dialog and not dialog:IsForbidden() and CPAPI.Scrub(dialog.which)=='RECOVER_CORPSE' and dialog
+	local corpseAccept=corpsePopup and (corpsePopup.GetButton1 and corpsePopup:GetButton1() or corpsePopup.button1)==node
+	if corpseAccept and self.corpseFocus~=node and CPAPI.JournalHealth then
+		CPAPI.JournalHealth.ResurrectionStage('corpseAcceptSelected',node)
+	end
+	self.corpseFocus=corpseAccept and node or nil
 	local nativeQueueButton = CPAPI.IsRetailVersion and ((HonorFrame and node == HonorFrame.QueueButton) or
 		(ConquestFrame and node == ConquestFrame.JoinButton)) and node:GetName()
 	local mouse = db.Gamepad and db.Gamepad.Mouse
@@ -1956,6 +2030,11 @@ function Cursor:SetClickButtonsForNode(node, macroReplacement, isClickable)
 		elseif CPAPI.BeginOutfitConfirmation and click == 'LeftButton' and TransmogFrame and TransmogFrame.OutfitPopup
 			and TransmogFrame.OutfitPopup.BorderBox and node == TransmogFrame.OutfitPopup.BorderBox.OkayButton then
 			Input:SetCommand(modifier .. button, self, true, self:GetEmuClick(node, click))
+		elseif nativePopupButton and not corpseAccept then
+			if click=='LeftButton' then Input:SetGlobal(key,self,nativePopupButton,true,click) end
+			return
+		elseif corpseAccept and click=='LeftButton' then
+			return Input:SetButton(key,self,node,true,click,true)
 		elseif click == 'LeftButton' and outfitAccept then
 			Input:SetGlobal(modifier .. button, self, outfitAccept, true, click)
 		elseif nativeQueueButton then
@@ -2044,6 +2123,7 @@ do local function GetCloseButton(node)
 			or FindCloseButton(node) ~= closeButton then return end
 		self.cancelKey, self.cancelTarget = key, closeButton
 		Input:SetButton(key, self, closeButton, true, 'LeftButton')
+		if self.UpdateContextGuidance then self:UpdateContextGuidance(node) end
 	end
 
 	function Cursor:SetCancelButtonForNode(node)
@@ -2074,4 +2154,228 @@ end
 ---------------------------------------------------------------
 -- Initialize the cursor
 ---------------------------------------------------------------
+-- Altar navigation uses the ordinary cursor scan. Only controller hover owns a popup.
+if CPAPI.IsRetailVersion then
+	local function attachChoices(panel,folio)
+		local popup=panel and panel.SelectionChoiceFrame
+		if not popup or not panel.AreSelectionsOpen then return end
+		local owner,pending
+		local hooked=setmetatable({},{__mode='k'})
+		local function active() return panel:IsVisible() and (folio or panel.traitTreeID==1191) end
+		local function note(stage,detail) CPAPI.JournalAdventure(folio and 'folio' or 'corrosion',stage,detail) end
+		local function observe(final)
+			if not pending then return end
+			local cfg=panel:GetConfigID()
+			local n=cfg==pending.cfg and C_Traits.GetNodeInfo(cfg,pending.id)
+			if n and (n.activeRank~=pending.rank or (n.activeEntry and n.activeEntry.entryID)~=pending.entry) then
+				note('traitChangeObserved',pending.id);pending=nil
+			elseif final then note('traitChangeUnverified',pending.id);pending=nil end
+		end
+		local function watch(button)
+			if hooked[button] or not button.HasScript or not button:HasScript('PreClick') then return end
+			hooked[button]=true
+			button:HookScript('PreClick',function(b)
+				if not active() then return end
+				local parent=b:GetParent()
+				local node=b.GetNodeID and b or parent and parent.GetBaseButton and parent:GetBaseButton()
+				local id=node and node.GetNodeID and node:GetNodeID()
+				if not id then return end
+				observe(true)
+				local cfg=panel:GetConfigID()
+				local n=cfg and C_Traits.GetNodeInfo(cfg,id)
+				if n then pending={cfg=cfg,id=id,rank=n.activeRank,entry=n.activeEntry and n.activeEntry.entryID} end
+				note('clickAttempt',id)
+			end)
+		end
+		Cursor[folio and 'LeaveFolioChoicesUnless' or 'LeaveAltarChoicesUnless']=function(self,node)
+			local previous=owner
+			if not previous then return end
+			if panel:AreSelectionsOpen(previous) then
+				if belongsTo(node,previous) or belongsTo(node,popup) then return end
+				owner=nil
+				if previous:IsMouseMotionFocus() or panel:IsMouseOverSelections() then
+					if not previous:GetScript('OnUpdate') then
+						previous.timeSinceMouseOver=0
+						previous.mouseOverTime=0
+						previous.isMouseOver=previous:IsMouseMotionFocus()
+						previous:SetScript('OnUpdate',previous.OnUpdate)
+					end
+					note('mouseOwnsPopup');return
+				end
+				previous:ClearSelections()
+				note(panel:AreSelectionsOpen(previous) and 'dismissalUnverified' or 'dismissedOnFocusExit')
+			else
+				owner=nil
+				note('popupOwnershipReleased')
+			end
+		end
+		Cursor[folio and 'EnterFolioChoice' or 'EnterAltarChoice']=function(self,node)
+			if not active() or not belongsTo(node,panel) or db.Mouse.desktopInput then return end
+			watch(node)
+			if owner and belongsTo(node,popup) and panel:AreSelectionsOpen(owner) then note('choiceFocused');return end
+			-- Expanded nodes render permanent children. Only the native hover-popup
+			-- template needs an alternative to its physical mouse-position timer.
+			if not TalentButtonSelectMixin or node.OnUpdate~=TalentButtonSelectMixin.OnUpdate or not node.ShowSelections
+				or node.SelectionFrame or not node:ShouldBeVisible() or not node.talentSelections
+				or node:IsMouseMotionFocus() or panel:IsMouseOverSelections() then return end
+			env.ExecuteScript(node,'OnEnter')
+			if node:GetScript('OnUpdate')==node.OnUpdate then node:SetScript('OnUpdate',nil) end
+			if not panel:AreSelectionsOpen(node) then node:ShowSelections() end
+			if panel:AreSelectionsOpen(node) then owner=node;note('parentFocusedPopupVisible',node:GetNodeID())
+			else note('popupOpenUnverified',node:GetNodeID()) end
+			return true
+		end
+		popup:HookScript('OnHide',function() if owner then owner=nil;note('popupHidden') end end)
+		panel:HookScript('OnHide',function() owner=nil;observe(true) end)
+		EventRegistry:RegisterCallback('TalentFrameBase.ButtonsUpdated',function(id) if pending and id==(folio and panel:GetTalentTreeID() or 1191) then observe(false) end end)
+	end
+	env.OnAddonLoaded('Blizzard_GenericTraitUI',function() attachChoices(GenericTraitFrame) end)
+	function Cursor:RegisterFolioChoiceTree(tree)
+		if self.folioTree==tree then return end
+		self.folioTree=tree
+		attachChoices(tree,true)
+	end
+end
+
+-- Native equipment flyouts build and recycle their buttons after opening.
+do
+	local flyout=EquipmentFlyoutFrame
+	if flyout and EquipmentFlyout_UpdateItems and EquipmentFlyout_ChangePage then
+		local owner,initial,expected,previousLink,queued
+		local observed=setmetatable({},{__mode='k'})
+		local function note(stage,detail) CPAPI.JournalAdventure('equipmentFlyout',stage,detail) end
+		local function observeItem(final,fromEvent)
+			if not expected then return end
+			local link=C_ItemUpgrade.GetItemHyperlink()
+			local matched=link==expected and (fromEvent or link~=previousLink)
+			if matched or final then
+				note(matched and 'selectedItemObserved' or 'itemAdditionUnverified')
+				expected=nil
+			end
+		end
+		local function beforeSelect(row)
+			if not owner or not ItemUpgradeFrame or flyout.button~=ItemUpgradeFrame.UpgradeItemButton then return end
+			local loc=row:GetItemLocation()
+			previousLink=C_ItemUpgrade.GetItemHyperlink()
+			expected=loc and C_Item.GetItemLink(loc)
+			note('selectionAttempt',loc and C_Item.GetItemID(loc))
+		end
+		local function focus()
+			queued=nil
+			if not flyout:IsVisible() or not Cursor:IsShown() or InCombatLockdown() or db.Mouse.desktopInput then return end
+			local current=Cursor:GetCurrentNode()
+			local trigger=flyout.button
+			if not trigger or not (owner==trigger or current==trigger or belongsTo(current,flyout) or current and belongsTo(current,trigger)) then return end
+			if not owner then initial=current;owner=trigger end
+			local first,inside
+			for _,row in ipairs(flyout.buttons) do
+				if row:IsVisible() and row:IsEnabled() then
+					first=first or row
+					if current==row then inside=true end
+					if not observed[row] and row.GetItemLocation then
+						row:HookScript('PreClick',beforeSelect)
+						observed[row]=true
+					end
+				end
+			end
+			if first and not inside then Cursor:SetCurrentNodeIfActive(first,true) end
+			note(not first and 'empty' or (inside or Cursor:GetCurrentNode()==first) and 'focusObserved' or 'focusUnverified')
+		end
+		local function queue()
+			if not queued then queued=true;RunNextFrame(focus) end
+		end
+		hooksecurefunc('EquipmentFlyout_UpdateItems',queue)
+		if EquipmentFlyout_Show then
+			hooksecurefunc('EquipmentFlyout_Show',function(trigger)
+				if ItemUpgradeFrame and trigger==ItemUpgradeFrame.UpgradeItemButton and not flyout:IsShown() then note('emptyOrUnavailable') end
+			end)
+		end
+		flyout:HookScript('OnShow',function()
+			note('popupVisible')
+			local current=Cursor:GetCurrentNode()
+			if Cursor:IsShown() and not db.Mouse.desktopInput and (current==flyout.button or ItemUpgradeFrame and flyout.button==ItemUpgradeFrame.UpgradeItemButton and db('Gamepad/Active')) then owner,initial=flyout.button,flyout.button end
+			queue()
+		end)
+		flyout:HookScript('OnHide',function()
+			local restore,trigger=initial,owner
+			initial,owner=nil,nil
+			if not trigger then return end
+			RunNextFrame(function()
+				if flyout:IsVisible() then return end
+				if expected then
+					observeItem(false)
+					local selection=expected
+					if selection then C_Timer.After(1,function() if expected==selection then observeItem(true) end end) end
+				end
+				if restore and restore:IsVisible() and not InCombatLockdown() and Cursor:IsShown() then
+					Cursor:SetCurrentNodeIfActive(restore,true)
+					note(Cursor:GetCurrentNode()==restore and 'focusRestored' or 'restoreUnverified')
+				end
+			end)
+		end)
+		function Cursor:NavigateEquipmentFlyout(dir)
+			if not owner or not flyout:IsVisible() or InCombatLockdown() then return end
+			local rows=flyout.buttons
+			local pos,count
+			for i,row in ipairs(rows) do
+				if row:IsVisible() then count=i;if row==self:GetCurrentNode() then pos=i end end
+			end
+			if not pos then return end
+			local stride=EQUIPMENTFLYOUT_ITEMS_PER_ROW or 4
+			local delta=dir=='LEFT' and -1 or dir=='RIGHT' and 1 or dir=='UP' and -stride or dir=='DOWN' and stride
+			if not delta then return end
+			local dest=pos+delta
+			if dest<1 or dest>count then
+				local nav=flyout.NavigationFrame
+				local step=dest<1 and -1 or 1
+				local arrow=step<0 and nav.PrevButton or nav.NextButton
+				if arrow:IsVisible() and arrow:IsEnabled() then
+					EquipmentFlyout_ChangePage(step)
+					count=0
+					for i,row in ipairs(rows) do if row:IsVisible() then count=i end end
+					dest=step>0 and 1 or count
+				else dest=math.max(1,math.min(dest,count)) end
+			end
+			if rows[dest] and rows[dest]:IsVisible() then self:SetCurrentNodeIfActive(rows[dest],true) end
+			return true
+		end
+		if C_ItemUpgrade and C_ItemUpgrade.GetItemHyperlink and EventUtil then
+			EventUtil.ContinueOnAddOnLoaded('Blizzard_ItemUpgradeUI',function()
+				if ItemUpgradeFrame then ItemUpgradeFrame:HookScript('OnEvent',function(_,event)
+					if event=='ITEM_UPGRADE_MASTER_SET_ITEM' then observeItem(false,true) end
+				end) end
+			end)
+		end
+	end
+end
+
+do
+	local manager=EventToastManagerFrame
+	local button=manager and manager.HideButton
+	if button then
+		button:HookScript('OnShow',function() CPAPI.JournalAdventure('eventToast','closeAvailable') end)
+		button:HookScript('OnEnter',function()
+			if db.Gamepad:IsMousePointerActive() then CPAPI.JournalAdventure('eventToast','pointerFocus') end
+		end)
+		button:HookScript('OnClick',function() CPAPI.JournalAdventure('eventToast','nativeClickObserved') end)
+	end
+end
+
+-- Observe the native toast instance through its exit animation, including pooled replacements.
+function Cursor:ObserveToastPress(button,allowed,click)
+	local manager=EventToastManagerFrame
+	local toast=manager and manager.currentDisplayingToast
+	local function note(stage,detail) CPAPI.JournalAdventure('eventToast',stage,detail) end
+	if not toast or not button:IsVisible() then note('closeUnavailable');return end
+	note(allowed and 'dispatchAttempt' or 'restricted',click)
+	if not allowed or click~='LeftButton' then return end
+	local info=toast.toastInfo
+	local function observe()
+		local dismissed=manager.currentDisplayingToast~=toast or toast.toastInfo~=info or not toast:IsVisible()
+		note(dismissed and 'dismissalObserved' or 'stillVisible')
+		note(self:GetCurrentNode()==button and not button:IsVisible() and 'hiddenFocusRetained' or 'focusChecked')
+	end
+	C_Timer.After(2,observe)
+end
+
 CPAPI.Start(Cursor)

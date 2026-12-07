@@ -398,6 +398,13 @@ do local tracked, visible, buffer, hooks, watchers, obstructors = {}, {}, {}, {}
 	end
 
 
+	-- Observe transient addon windows without writing to the user's frame registry.
+	function Stack:ObserveAddonWindow(frame,parent)
+		if frame and C_Widget.IsFrameWidget(frame) and not frame:IsForbidden() and frame:GetParent()==(parent or UIParent) then
+			return CatchPoolFrame(frame)
+		end
+	end
+
 	for key, method in pairs(env.FramePipelines) do
 		if method then
 			local object = _G[key];

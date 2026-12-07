@@ -17,8 +17,18 @@ end
 
 -- Physical mouse hover owns the native alert timer. Controller focus is
 -- synthetic and can outlive an alert, including while another panel is open.
+local pinAnchor
 local function HandleRetailHover(node, name, handler)
 	if name ~= 'OnEnter' and name ~= 'OnLeave' then return end
+	-- Native talent currency widget layout uses restricted measurements on Retail.
+	if TalentFrameCurrencyDisplayMixin and node.UpdateWidgetSet==TalentFrameCurrencyDisplayMixin.UpdateWidgetSet
+		and node.UpdateWidgetSet and node.uiWidgetSetID then
+		if name=='OnEnter' and not node:IsMouseOver() then
+			local text=node.Text and CPAPI.Scrub(node.Text:GetText())
+			if text then GameTooltip:SetOwner(node,'ANCHOR_RIGHT');GameTooltip:SetText(text);GameTooltip:Show() end
+		elseif name=='OnLeave' and GameTooltip:IsOwned(node) then GameTooltip:Hide() end
+		return true
+	end
 	-- The PaperDoll mastery hover calculates with restricted combat ratings.
 	-- Use the native stat row's already formatted label and value for controller focus.
 	if Mastery_OnEnter and node.onEnterFunc == Mastery_OnEnter then
@@ -44,15 +54,31 @@ local function HandleRetailHover(node, name, handler)
 		end
 		return true
 	end
+	if name=='OnLeave' and pinAnchor and pinAnchor:GetParent()==node then
+		if GameTooltip:IsOwned(pinAnchor) then GameTooltip:Hide() end
+		pinAnchor:SetParent(UIParent)
+	end
 	local info = node.poiInfo
-	if not info or not node.GetDisplayName or not (node.TryShowTooltip or node.pinTemplate=='AreaPOIEventPinTemplate') then return end
+	local hub=node.AddSuppressedPinsToTooltip and node.GetSuppressedPinsSorted
+	if not info or not node.GetDisplayName or not (hub or node.TryShowTooltip or node.pinTemplate=='AreaPOIEventPinTemplate') then return end
 	-- Area POI subclasses share the native widget tooltip, including pooled event pins.
-	if CPAPI.Scrub(info.tooltipWidgetSet)==nil and not (issecretvalue and issecretvalue(info.tooltipWidgetSet)) then return end
+	if not hub and CPAPI.Scrub(info.tooltipWidgetSet)==nil and not (issecretvalue and issecretvalue(info.tooltipWidgetSet)) then return end
 	-- Native widget layout performs arithmetic on restricted measurements.
 	-- Keep the public pin information and leave native mouse widgets intact.
 	if name == 'OnEnter' then
-		if not node:IsMouseOver() then
-			GameTooltip:SetOwner(node, 'ANCHOR_RIGHT')
+		if not CPAPI.Scrub(node:IsMouseOver()) then
+			-- A pooled pin can retain Blizzard's UpdateTooltip after physical hover.
+			-- Give the text tooltip its own anchor so refresh cannot enter widget layout.
+			if not pinAnchor then
+				pinAnchor=CreateFrame('Frame',nil,UIParent)
+				pinAnchor:EnableMouse(false)
+				pinAnchor:SetScript('OnHide',function(self)
+					if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+				end)
+			end
+			pinAnchor:SetParent(node)
+			pinAnchor:SetAllPoints(node)
+			GameTooltip:SetOwner(pinAnchor, 'ANCHOR_RIGHT')
 			local title=CPAPI.Scrub(node:GetDisplayName())
 			GameTooltip:SetText(title or '')
 			local description=CPAPI.Scrub(info.description)
@@ -442,29 +468,56 @@ if CPAPI.IsModernVersion then -- Modern spellbook/talents
 		_('ConsolePort_Menu', function()
 			if not (ConsolePortSpellMenu and PlayerSpellsFrame) then return end
 			local panel, menu = PlayerSpellsFrame, ConsolePortSpellMenu
-			local savedAlpha, savedIgnore
-			local function SyncMenu()
-				if panel:IsForbidden() then return end
-				local ignore = env.Attributes.IgnoreNode
-				if menu:IsShown() and panel:IsShown() then
-					if savedAlpha then return end
-					savedAlpha, savedIgnore = panel:GetAlpha(), panel:GetAttribute(ignore)
-					if issecretvalue and (issecretvalue(savedAlpha) or issecretvalue(savedIgnore)) then
-						savedAlpha, savedIgnore = nil, nil
-						return
-					end
-					panel:SetAlpha(.25)
-					panel:SetAttribute(ignore, true)
-				elseif savedAlpha then
-					if CPAPI.Scrub(panel:GetAlpha()) == .25 then panel:SetAlpha(savedAlpha) end
-					if CPAPI.Scrub(panel:GetAttribute(ignore)) == true then panel:SetAttribute(ignore, savedIgnore) end
-					savedAlpha, savedIgnore = nil, nil
+			-- Dim an addon-owned layer; hiding it never requires touching protected panel attributes.
+			local scrim,origin
+			local function within(node,root)
+				while node and not node:IsForbidden() do
+					if node==root then return true end
+					node=node:GetParent()
 				end
 			end
-			local function UpdateMenu() db:RunSafeKey(panel, SyncMenu) end
-			menu:HookScript('OnShow', UpdateMenu)
-			menu:HookScript('OnHide', UpdateMenu)
-			UpdateMenu()
+			local function record(stage)
+				CPAPI.JournalAdventure('spellMenu',stage,CPAPI.Scrub(panel:GetAlpha()))
+			end
+			local function release()
+				if not scrim or not scrim:IsShown() then return end
+				scrim:Hide()
+				record('dimmingReleased')
+				local previous=origin
+				origin=nil
+				RunNextFrame(function()
+					local cursor=env.Cursor
+					local current=cursor:GetCurrentNode()
+					if previous and not menu:IsVisible() and panel:IsVisible() and previous:IsVisible()
+						and not InCombatLockdown() and (not current or within(current,menu) or current==previous) then
+						cursor:SetCurrentNodeIfActive(previous,true)
+						record(cursor:GetCurrentNode()==previous and 'focusRestored' or 'restoreUnverified')
+					end
+				end)
+			end
+			local function acquire()
+				if not menu:IsVisible() or not panel:IsVisible() or InCombatLockdown() then return end
+				local current=env.Cursor:GetCurrentNode()
+				if not within(current,panel) then return end
+				if not scrim then
+					scrim=CreateFrame('Frame',nil,panel)
+					scrim:EnableMouse(false)
+					scrim:SetAllPoints(panel)
+					local shade=scrim:CreateTexture(nil,'ARTWORK')
+					shade:SetAllPoints();shade:SetColorTexture(0,0,0,.75)
+				end
+				scrim:SetFrameLevel(panel:GetFrameLevel()+100)
+				origin=current
+				scrim:Show()
+				record('visibleMenuDimmed')
+			end
+			menu:HookScript('OnShow',acquire)
+			menu:HookScript('OnHide',release)
+			local function sourceClosed()
+				if origin then menu:Hide();release() end
+			end
+			panel:HookScript('OnHide',sourceClosed)
+			for _,child in pairs({panel.TalentsFrame,panel.SpellBookFrame}) do child:HookScript('OnHide',sourceClosed) end
 		end)
 	end)
 end -- Modern spellbook/talents

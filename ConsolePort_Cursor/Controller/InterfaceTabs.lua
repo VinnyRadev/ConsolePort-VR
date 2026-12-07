@@ -3,12 +3,12 @@
 local env, db = CPAPI.GetEnv(...)
 local cursor, input, stack = env.Cursor, db.Input, ConsolePortUIStackHandler
 local keys = {'PADLSHOULDER','PADRSHOULDER'}
-local panels = {CharacterFrame=true,PlayerSpellsFrame=true,SpellBookFrame=true,PlayerTalentFrame=true,
+local panels = {ConsolePortAdventurePanel=true,CharacterFrame=true,PlayerSpellsFrame=true,SpellBookFrame=true,PlayerTalentFrame=true,
 	ProfessionsFrame=true,CollectionsJournal=true,AchievementFrame=true,LegacySystemFrame=true,BankFrame=true,
 	AuctionHouseFrame=true,AuctionFrame=true,ConsolePortBugReader=true,EncounterJournal=true,
 	PVEFrame=true,MerchantFrame=true,MailFrame=true,InspectFrame=true}
 panels.FriendsFrame,panels.CommunitiesFrame,panels.QuestMapFrame,panels.SettingsPanel=true,true,true,true
-local claims, hints, armed = {}, {}, {}
+local claims, hints, armed, nativeTargets = {}, {}, {}, {}
 local function rootOf(node)
 	if not node or node:IsForbidden() or InCombatLockdown() or cursor.isCombatPaused or not cursor:IsShown()
 		or db.Mouse and (db.Mouse.desktopInput or db.Mouse.nativeQueuePointer)
@@ -23,6 +23,17 @@ local function rootOf(node)
 	end
 	local bank = BankFrame and BankFrame.BankPanel
 	if bank and bank.TabSettingsMenu and bank.TabSettingsMenu:IsVisible() then return end
+	if CollectionsJournal and CollectionsJournal:IsVisible() then
+		local parent=node
+		while parent and not parent:IsForbidden() do
+			if parent==CollectionsJournal then
+				if CPAPI.IsNativeNavigationActive and CPAPI.IsNativeNavigationActive()
+					and parent.TabIndicators and parent.TabIndicators:IsVisible() then return end
+				return parent
+			end
+			parent=parent:GetParent()
+		end
+	end
 	while node and not node:IsForbidden() and node:IsVisible() do
 		if CPAPI.IsNativeNavigationActive and CPAPI.IsNativeNavigationActive() and node.TabIndicators and node.TabIndicators:IsVisible() then return end
 		local name=node:GetName()
@@ -43,6 +54,13 @@ local function destinations(root)
     local system=root.TabSystem or root.tabSystem
 	if root==ConsolePortBugReader then
 		tabs,selected=root.vrViewButtons,root.vrViewIndex
+	elseif root==CollectionsJournal then
+		selected=CollectionsJournal_GetTab and CollectionsJournal_GetTab(root) or root.selectedTab
+		tabs={}
+		for i=1,32 do
+			local tab=_G['CollectionsJournalTab'..i] or root['Tab'..i] or root.Tabs and root.Tabs[i]
+			if tab then tabs[#tabs+1]=tab end
+		end
 	elseif root==LegacySystemFrame then
 		selected=root.currentPage
 	elseif system and system.tabs then
@@ -87,7 +105,7 @@ local function destinations(root)
                 (tab.SelectedTexture and tab.SelectedTexture:IsShown() or tab.GetChecked and tab:GetChecked()
                 or tab.IsSelected and tab:IsSelected())) then
 				current=tab
-			elseif tab:IsVisible() and (tab.Click or tab.customMouseUpHandler) and not tab:IsProtected()
+			elseif tab:IsVisible() and (tab.Click or tab.customMouseUpHandler) and (not tab:IsProtected() or root==CollectionsJournal and CPAPI.IsRetailVersion)
 				and not tab.isDisabled and (not tab.IsEnabled or tab:IsEnabled())
 				and (not tab.IsForceDisabled or not tab:IsForceDisabled()) then
 				if current then return previous,tab,current end
@@ -125,6 +143,7 @@ local function available(key)
 end
 
 local function release(i)
+	nativeTargets[i]=nil
 	armed[i]=nil
 	if hints[i] then hints[i]:Hide() end
 	local widget=claims[i]
@@ -150,6 +169,7 @@ end
 
 local function press(i,down)
 	local root=rootOf(cursor:GetCurrentNode())
+	if CPAPI.IsRetailVersion and root and (root==EncounterJournal or root==CollectionsJournal) then armed[i]=nil;return end
 	local left,right
 	if root then left,right=destinations(root) end
 	local target=i==1 and left or nil
@@ -169,6 +189,15 @@ local function press(i,down)
 		else CPAPI.JournalEvent('navigation','LEGACY_TAB_SELECTED',root.currentPage) end
 	elseif target.Click then target:Click('LeftButton')
 	else target:OnMouseUp('LeftButton',true) end
+	if root==CollectionsJournal then
+		local actual=CollectionsJournal_GetTab and CollectionsJournal_GetTab(root) or root.selectedTab
+		if actual~=target:GetID() then
+			CPAPI.JournalFinding('navigation','COLLECTION_TAB_UNCHANGED',target:GetID(),actual or 'unobservable',
+				actual and 'confirmed failure' or 'insufficient evidence','InterfaceTabs','warning')
+			cursor:UpdateInterfaceTabs(cursor:GetCurrentNode());return
+		end
+		CPAPI.JournalEvent('navigation','collections tab observed',actual)
+	end
 	-- The native tab handler may have opened a dialog or transferred focus.
 	local node=cursor:GetCurrentNode()
 	if not target:IsForbidden() and rootOf(target)==root
@@ -178,6 +207,31 @@ local function press(i,down)
 	cursor:UpdateInterfaceTabs(cursor:GetCurrentNode())
 end
 
+-- Observe the physical shoulder's target and read the selected page after release.
+-- A tab callback alone can also come from a mouse click or a programmatic change.
+local shoulderAttempts={}
+function cursor:ObserveCollectionShoulder(button,up)
+	local i=button==keys[1] and 1 or button==keys[2] and 2
+	if not i then return end
+	if not up then
+		local target=nativeTargets[i]
+		if target and CollectionsJournal and rootOf(self:GetCurrentNode())==CollectionsJournal then
+			shoulderAttempts[i]=target:GetID()
+		else shoulderAttempts[i]=nil end
+		return
+	end
+	local expected=shoulderAttempts[i]
+	if not expected then return end
+	shoulderAttempts[i]=nil
+	RunNextFrame(function()
+		if not CollectionsJournal:IsVisible() then return end
+		local actual=CollectionsJournal_GetTab and CollectionsJournal_GetTab(CollectionsJournal) or CollectionsJournal.selectedTab
+		if actual~=expected then
+			CPAPI.JournalFinding('navigation','COLLECTION_TAB_UNCHANGED',expected,actual or 'unobservable',
+				actual and 'confirmed failure' or 'insufficient evidence','Collections shoulder release','warning')
+		else CPAPI.JournalEvent('navigation','collections shoulder destination observed',actual) end
+	end)
+end
 env.InterfaceTabs=CreateFrame('Frame',nil,cursor)
 function cursor:UpdateInterfaceTabs(node)
 	local root=rootOf(node)
@@ -188,10 +242,16 @@ function cursor:UpdateInterfaceTabs(node)
 		if i==2 then target=right end
 		local widget=claims[i]
 		if widget and not widget:HasOwner(env.InterfaceTabs) then claims[i]=nil;widget=nil end
+		local nativeTarget=CPAPI.IsRetailVersion and root and (root==EncounterJournal or root==CollectionsJournal) and target or nil
+		if nativeTargets[i]~=nativeTarget and widget then release(i);widget=nil end
 		if not (left or right) or not available(key) or widget and widget.activeOverride~=widget:GetOverride(true) then
 			release(i)
 		elseif widget or not input:IsOverrideActive(key) and bindingAvailable(key) then
-			if not widget then
+			if not widget and nativeTarget then
+				-- Keep the physical shoulder press in Blizzard's secure click path.
+				claims[i]=input:SetButton(key,env.InterfaceTabs,nativeTarget,true,'LeftButton',true)
+				nativeTargets[i]=nativeTarget
+			elseif not widget then
 				local direction=i
 				local function clear() armed[direction]=nil;hint(direction,nil) end
 				claims[i]=input:SetCommand(key,env.InterfaceTabs,true,'LeftButton','InterfaceTab',
@@ -200,6 +260,36 @@ function cursor:UpdateInterfaceTabs(node)
 			hint(i,target)
 		end
 	end
+end
+if EventRegistry then
+	EventRegistry:RegisterCallback('CollectionsJournal.TabSet',function(_,root,reported)
+		if root~=CollectionsJournal or InCombatLockdown() or not cursor:IsShown() then return end
+		local selected=CollectionsJournal_GetTab and CollectionsJournal_GetTab(root) or root.selectedTab
+		local tab=selected and (_G['CollectionsJournalTab'..selected] or root['Tab'..selected])
+		if not tab or not tab:IsVisible() then return end
+		local node=cursor:GetCurrentNode()
+		if rootOf(tab)~=root then return end
+		if node then
+			if rootOf(node)~=root then return end
+		elseif shoulderAttempts[1]~=selected and shoulderAttempts[2]~=selected then return end
+		if selected==reported then CPAPI.JournalEvent('navigation','collections tab observed',selected) end
+		cursor:SetCurrentNode(tab,true)
+		cursor:UpdateInterfaceTabs(cursor:GetCurrentNode())
+	end,cursor)
+end
+if CPAPI.IsRetailVersion then
+	env.OnAddonLoaded('Blizzard_EncounterJournal',function()
+		if type(EJ_ContentTab_Select)~='function' then return end
+		hooksecurefunc('EJ_ContentTab_Select',function(id)
+			if not InCombatLockdown() and rootOf(cursor:GetCurrentNode())==EncounterJournal then
+				local selected=CPAPI.Scrub(EncounterJournal.selectedTab)
+				if selected and selected==id then
+					CPAPI.JournalEvent('navigation','encounter tab selected',selected)
+				end
+				cursor:UpdateInterfaceTabs(cursor:GetCurrentNode())
+			end
+		end)
+	end)
 end
 function cursor:ClearInterfaceTabs()
 	for i=1,2 do release(i) end

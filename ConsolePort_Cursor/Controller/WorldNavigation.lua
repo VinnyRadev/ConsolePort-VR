@@ -190,6 +190,151 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 			end
 		end)
 	end
+	-- Only entries with individual entrance coordinates are in PortalSites. The
+	-- floor ID is the map being viewed, never the player's current zone.
+	local portalButtons, portalList, portalMap
+	local portalCount
+	local function readable(v) return not (issecretvalue and issecretvalue(v)) end
+	local function xy(pos)
+		if not readable(pos) or not pos then return end
+		local x,y=pos.x,pos.y
+		if not readable(x) or not readable(y) then return end
+		if x==nil and type(pos.GetXY)=='function' then x,y=pos:GetXY() end
+		if readable(x) and readable(y) and type(x)=='number' and type(y)=='number' then return x,y end
+	end
+	local function placePortal(b)
+		local row,id=b.site,portalMap
+		if not row or not id then return end
+		local detail=('%d %.4f %.4f'):format(id,row[1],row[2])
+		local function log(k) CPAPI.JournalAdventure('map','portalWaypoint',k..' '..detail) end
+		if not map:IsVisible() or map:GetMapID()~=id then log('stale map');return end
+		if InCombatLockdown() then log('combat');return end
+		if not C_Map.CanSetUserWaypointOnMap or not C_Map.CanSetUserWaypointOnMap(id)
+			or not C_Map.SetUserWaypoint or not UiMapPoint.CreateFromCoordinates then log('unavailable');return end
+		log('attempt')
+		local ok=pcall(C_Map.SetUserWaypoint,UiMapPoint.CreateFromCoordinates(id,row[1],row[2]))
+		if not ok then log('request failed');return end
+		local got,point=pcall(C_Map.GetUserWaypoint)
+		local x,y
+		if got and readable(point) and point and readable(point.uiMapID) and point.uiMapID==id then x,y=xy(point.position) end
+		if not x or math.abs(x-row[1])>=.0001 or math.abs(y-row[2])>=.0001 then log('position unverified');return end
+		log('position verified')
+		if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then C_SuperTrack.SetSuperTrackedUserWaypoint(true) end
+	end
+	local groupedPOI={[6014]=true,[6015]=true,[7919]=true,[8309]=true,[8310]=true,[8545]=true,[8642]=true}
+	local function researched(row)
+		if row[19] and not (C_Covenants and C_Covenants.GetActiveCovenantID and C_Covenants.GetActiveCovenantID()==row[19]) then return false end
+		if not row[18] then return true end
+		local info=C_Garrison and C_Garrison.GetTalentInfo and C_Garrison.GetTalentInfo(row[18])
+		return info and info.researched
+	end
+	local function portalLayout()
+		if not portalMap then return end
+		local parent=map:GetCanvas()
+		local scale=canvas:GetCanvasScale()
+		if not scale or scale<=0 then return end
+		for i,site in ipairs(portalList) do
+			local b=portalButtons[i]
+			b:SetSize(36/scale,36/scale)
+			b:ClearAllPoints()
+			b:SetPoint('CENTER',parent,'TOPLEFT',site[1]*parent:GetWidth(),-site[2]*parent:GetHeight())
+		end
+	end
+	local function portalRefresh()
+		local id=map:IsVisible() and map:GetMapID()
+		local rows=id and not InCombatLockdown() and env.db('showMissingPortals') and env.PortalSites[id]
+		if not rows then
+			if portalMap then for _,b in ipairs(portalButtons) do b:Hide();b.site=nil end end
+			portalMap=nil;portalCount=nil
+			return
+		end
+		local changed=portalMap~=id
+		portalMap=id
+		portalList=portalList or {};wipe(portalList)
+		portalButtons=portalButtons or {}
+		local pois,poiIDs={},{}
+		for _,pid in ipairs(C_AreaPoiInfo.GetAreaPOIForMap(id) or {}) do
+			local info=C_AreaPoiInfo.GetAreaPOIInfo(id,pid)
+			if info and info.position and not groupedPOI[pid] then pois[pid]=info;poiIDs[pid]=true end
+		end
+		local links=C_Map.GetMapLinksForMap(id) or {}
+		local faction,level=UnitFactionGroup('player'),UnitLevel('player')
+		local _,class=UnitClass('player')
+		local done=C_QuestLog.IsQuestFlaggedCompleted
+		local candidates,hidden={},{}
+		local function match(info)
+			local x,y=xy(info.position)
+			if not x then return end
+			local name=(info.name or ''):lower()
+			if name:find('portal room',1,true) or name:find(' and ',1,true) then return end
+			local nearest,dist,tie
+			for _,c in ipairs(candidates) do
+				local row,title=c[1],c[2]
+				local dx,dy=x-row[1],y-row[2]
+				if math.abs(dx)<=.009 and math.abs(dy)<=.009 then
+					local linked=info.linkedUiMapID
+					local matched=linked and linked~=id and linked==row[3]
+					if not linked or linked==row[3] then
+						local label=title:lower()
+						matched=matched or name=='portal to '..label or name==label and (linked~=nil or (info.atlasName or ''):lower():find('portal',1,true))
+					end
+					if matched then
+						local d=dx*dx+dy*dy
+						if not dist or d<dist-1e-12 then nearest,dist,tie=row,d,false
+						elseif math.abs(d-dist)<1e-12 then tie=true end
+					end
+				end
+			end
+			if nearest and not tie then hidden[nearest]=true end
+		end
+		for _,row in ipairs(rows) do
+			if researched(row) and (not row[5] or row[5]==faction) and (not row[6] or level>=row[6]) and
+				(not row[7] or done(row[7]) or (row[15] and C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(row[15])) or (row[10] and C_QuestLog.IsQuestFlaggedCompletedOnAccount and C_QuestLog.IsQuestFlaggedCompletedOnAccount(row[7]))) and (not row[8] or not done(row[8])) and (not row[9] or row[9]==class) and
+				(not row[11] or (C_Map.GetMapArtID and C_Map.GetMapArtID(row[11])==row[12])) and
+				(not row[13] or (PlayerHasToy and PlayerHasToy(row[13])) or (row[14] and C_Item and C_Item.GetItemCount and C_Item.GetItemCount(row[14])>0)) then
+				local info=C_Map.GetMapInfo(row[3])
+				local localized=info and info.name
+				local title=row[4]~='' and row[4] or localized
+				if title then
+					candidates[#candidates+1]={row,title}
+					for n=16,17 do if row[n] and poiIDs[row[n]] then hidden[row]=true;pois[row[n]]=nil end end
+				end
+			end
+		end
+		for _,info in pairs(pois) do match(info) end
+		for _,info in ipairs(links) do match(info) end
+		for _,c in ipairs(candidates) do
+			local row,title=c[1],c[2]
+			if not hidden[row] then
+					local i=#portalList+1
+					local b=portalButtons[i]
+					if not b then
+						b=CreateFrame('Button',nil,map:GetCanvas())
+						b:SetFrameLevel(map:GetCanvas():GetFrameLevel()+20)
+						b:SetHighlightTexture('Interface/Buttons/ButtonHilight-Square')
+						local icon=b:CreateTexture(nil,'ARTWORK');icon:SetAllPoints()
+						if C_Texture.GetAtlasInfo('portalblue') then icon:SetAtlas('portalblue')
+						else icon:SetTexture(C_Spell.GetSpellTexture(10059)) end
+						b:SetScript('OnEnter',function(self)
+							GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(self.label)
+							if portalMap and C_Map.CanSetUserWaypointOnMap and C_Map.CanSetUserWaypointOnMap(portalMap) then GameTooltip:AddLine('Select to set a waypoint.') end
+							GameTooltip:Show()
+						end)
+						local function leave(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
+						b:SetScript('OnLeave',leave);b:SetScript('OnHide',leave)
+						b:SetScript('OnClick',placePortal);portalButtons[i]=b
+					end
+					b.site,b.label=row,'Portal to '..title
+					portalList[i]=row;b:Show()
+			end
+		end
+		for i=#portalList+1,#portalButtons do portalButtons[i]:Hide();portalButtons[i].site=nil end
+		portalLayout()
+		if changed or portalCount~=#portalList then
+			portalCount=#portalList
+			CPAPI.JournalAdventure('map','portalPinsShown',id..'/'..portalCount)
+		end
+	end
 	local function refresh()
 		local id, info = displayedGeography()
 		reveal(id)
@@ -241,5 +386,16 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 	events:SetScript('OnEvent', function() if map:IsVisible() then refresh() end end)
 	EventRegistry:RegisterCallback('WorldMapMaximized', refresh, events)
 	EventRegistry:RegisterCallback('WorldMapMinimized', refresh, events)
+	if env.PortalSites and C_AreaPoiInfo and C_Map.GetUserWaypoint and C_QuestLog and UiMapPoint then
+		map:HookScript('OnShow',portalRefresh);map:HookScript('OnHide',portalRefresh)
+		map:HookScript('OnSizeChanged',portalLayout)
+		hooksecurefunc(map,'SetMapID',portalRefresh)
+		if map.OnCanvasScaleChanged then hooksecurefunc(map,'OnCanvasScaleChanged',portalLayout) end
+		env.db:RegisterCallback('Settings/showMissingPortals',portalRefresh)
+		local pe=CreateFrame('Frame')
+		for _,ev in ipairs({'AREA_POIS_UPDATED','QUEST_TURNED_IN','QUEST_ACCEPTED','QUEST_REMOVED','GARRISON_TALENT_COMPLETE','COVENANT_CHOSEN','PLAYER_LEVEL_UP','PLAYER_ENTERING_WORLD','PLAYER_REGEN_ENABLED','PLAYER_REGEN_DISABLED'}) do pe:RegisterEvent(ev) end
+		pe:SetScript('OnEvent',function() if map:IsVisible() then portalRefresh() end end)
+		portalRefresh()
+	end
 	refresh()
 end)
