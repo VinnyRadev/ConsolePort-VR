@@ -46,17 +46,15 @@ function Events:QUEST_DATA_LOAD_RESULT(questID, success)
 end
 
 function Events:UPDATE_BINDINGS()
-	if self:IsAutoEnabled() and not db.Gamepad:GetBindingKey(db.Bindings.Proxied.ExtraActionButton) then
-		_(self.ToggleExtraActionButton, self, true)
-	else
-		_(self.ToggleExtraActionButton, self, false)
-	end
+	_(self.ToggleExtraActionButton,self,self:IsAutoEnabled() and not db.Gamepad:GetBindingKey(db.Bindings.Proxied.ExtraActionButton))
 end
 db:RegisterCallback('OnNewBindings', Events.UPDATE_BINDINGS, Events)
+db:RegisterCallback('Settings/ringAutoExtra',function() CPAPI.Next(Events.UPDATE_BINDINGS,Events) end)
 
 function Events:UPDATE_EXTRA_ACTIONBAR()
-	if self:HasExtraActionButton() and HasExtraActionBar() then
-		local link = env:GetLinkFromActionInfo(GetActionInfo(CPAPI.ExtraActionButtonID))
+	self:UPDATE_BINDINGS()
+	if self:IsAutoEnabled() and not db.Gamepad:GetBindingKey(db.Bindings.Proxied.ExtraActionButton) and HasExtraActionBar and HasExtraActionBar() then
+		local link = env:GetLinkFromActionInfo(GetActionInfo(ExtraActionButton1 and ExtraActionButton1.action or CPAPI.ExtraActionButtonID))
 		self:AnnounceAddition(link or BINDING_NAME_EXTRAACTIONBUTTON1, nil, true)
 	end
 end
@@ -96,7 +94,8 @@ function Events:SPELLS_CHANGED()
 	self:QueueRefresh()
 end
 
-function Events:ACTIONBAR_SLOT_CHANGED()
+function Events:ACTIONBAR_SLOT_CHANGED(slot)
+	if slot==0 or slot==(ExtraActionButton1 and ExtraActionButton1.action or CPAPI.ExtraActionButtonID) then self:UPDATE_BINDINGS() end
 	queueZoneAbilities(self)
 end
 
@@ -179,6 +178,7 @@ function Events:UPDATE_MACROS()
 end
 
 function Events:PLAYER_ENTERING_WORLD(isInitialLogin, isReloadingUi)
+	self:UPDATE_BINDINGS()
 	queueZoneAbilities(self)
 	if isInitialLogin or isReloadingUi then
 		env.IsDataReady = true;

@@ -59,6 +59,7 @@ function Keyboard:Cursor()
 end
 
 function Keyboard:OnGamePadStick(stick, x, y, len)
+	if self.NativeEditOwnsInput and self:NativeEditOwnsInput() then return self:SetPropagation(true) end
 	local propagate = false;
 	if self[stick] then
 		propagate = self[stick](self, x, y, len)
@@ -67,6 +68,7 @@ function Keyboard:OnGamePadStick(stick, x, y, len)
 end
 
 function Keyboard:OnGamePadButtonDown(button)
+	if self.NativeEditOwnsInput and self:NativeEditOwnsInput() then return self:SetPropagation(true) end
 	if CPAPI.IsRetailVersion and db.Gamepad:IsPointerClickChord(button) then
 		return self:SetPropagation(true)
 	end
@@ -130,6 +132,9 @@ end
 function Keyboard:OnFocusChanged(frame)
 	if self.focusFrame ~= frame then self.outfitEnterButton = nil end
 	if self.focusFrame ~= frame then
+		env:ClearChatTools()
+		if self.focusFrame then CPAPI.Communication.Note('keyboard focus released') end
+		if frame then CPAPI.Communication.Note('keyboard focus acquired') end
 		self.WordSuggester:Reset()
 		self.cachedFocusText = nil;
 	end
@@ -222,7 +227,7 @@ end
 function Keyboard:Insert(key)
 	key = key or self.focusSet and self.focusSet.focusKey;
 	if key then
-		self.focusFrame:Insert(key:GetText())
+		self.focusFrame:Insert(env:PrepareChatKey(self.focusFrame,key:GetText()))
 		rememberEdit(self.focusFrame,'insert')
 	end
 end
@@ -240,15 +245,11 @@ function Keyboard:Enter(button)
 		-- Keep the draft and focus until a real click or native Enter submits it.
 		return
 	end
-	local text = self.cachedFocusText;
 	self.cachedFocusText = nil;
 	if GetOutfitOkay(self.focusFrame) then
 		self.outfitEnterButton = button
 	else
 		ExecuteFrameScript(self.focusFrame, 'OnEnterPressed')
-	end
-	if text then
-		env.DictHandler:Update(env.Dictionary, text)
 	end
 end
 
@@ -301,7 +302,9 @@ function Keyboard:NextWord()
 end
 
 function Keyboard:AutoCorrect()
+	if self.WordSuggester:ApplyChatChoice() then return end
 	local word = self.WordSuggester:GetSuggestion()
+	if word and env:InsertChatWord(self.focusFrame,word) then return end
 	if word then
 		local text = self.focusFrame:GetText()
 		local _, startPos, endPos = utf8.getword(text, self.focusFrame:GetUTF8CursorPosition())
@@ -375,8 +378,8 @@ end
 
 function Keyboard:OnTextChanged(text, pos, focus)
 	local word = utf8.getword(text, pos);
-	self.WordSuggester:OnWordChanged(word, focus)
-	self.cachedFocusText = text; -- cache for dictionary
+	self.WordSuggester:OnWordChanged(word, focus, text)
+
 end
 
 ---------------------------------------------------------------
@@ -442,6 +445,7 @@ function Keyboard:OnDataLoaded(...)
 		ConsolePort_KeyboardDictionary = env.DictHandler:Generate()
 	end
 	env.Dictionary = ConsolePort_KeyboardDictionary;
+	CPAPI.Communication.Note('dictionary initialized')
 
 	self:SetScript('OnDragStart', self.StartMoving)
 	self:SetScript('OnDragStop', self.StopMoving)
@@ -547,7 +551,7 @@ Keyboard:HookScript('OnShow', function()
 	blockMonitor:RegisterEvent('ADDON_ACTION_BLOCKED')
 	blockMonitor:RegisterEvent('ADDON_ACTION_FORBIDDEN')
 end)
-Keyboard:HookScript('OnHide', function() Keyboard.outfitEnterButton = nil; blockMonitor:UnregisterAllEvents() end)
+Keyboard:HookScript('OnHide', function() Keyboard.outfitEnterButton = nil; env:ClearChatTools(); Keyboard.WordSuggester:Reset(); blockMonitor:UnregisterAllEvents() end)
 blockMonitor:SetScript('OnEvent', function(_, _, addon, action)
 	addon, action = CPAPI.Scrub(addon, action)
 	if reported or not InCombatLockdown() or type(addon) ~= 'string' or not addon:match('^ConsolePort') then return end

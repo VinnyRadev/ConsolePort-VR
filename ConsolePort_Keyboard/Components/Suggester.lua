@@ -7,11 +7,28 @@ local L, db = env.L, env.db;
 -- Auto correct handling
 ---------------------------------------------------------------
 
-local function OnSuggestionsUpdatedCallback(result, iterator)
+local function OnSuggestionsUpdatedCallback(result, iterator, choices, actions)
 	local self = Suggester;
 
+	local chosen=self.curIndex and self.selectedWord
+	widgetPool:ReleaseAll()
 	local widgets, i = wipe(suggestions), 1;
-	for word in iterator(result) do
+	local seen={}
+	self.choiceActions={}
+	local function words()
+		local tools
+		for index,label in ipairs(choices or {}) do
+			seen[label]=true
+			if label=='Chat tools' then tools=actions[index] else coroutine.yield(label,actions[index]) end
+		end
+		for value in iterator(result) do
+			if tools and i>=MAX_DISPLAY_ENTRIES then break end
+			if not seen[value] then coroutine.yield(value) end
+		end
+		if tools then coroutine.yield('Chat tools',tools) end
+	end
+	for word,apply in coroutine.wrap(words) do
+		self.choiceActions[i]=apply
 		local widget, newObj = widgetPool:Acquire()
 		if newObj then
 			widget.Hilite:AddMaskTexture(self.Background.FillMask)
@@ -34,9 +51,11 @@ local function OnSuggestionsUpdatedCallback(result, iterator)
 	end
 
 	self:OnSuggestionsChanged()
+	if chosen and chosen~='Chat tools' then for index,w in ipairs(widgets) do if chosen==w.Text:GetText() then self:SetIndex(index);break end end end
 end
 
 function Suggester:Reset()
+	self.choiceActions=nil
 	env:CancelSuggestions()
 	widgetPool:ReleaseAll()
 	wipe(suggestions)
@@ -45,11 +64,17 @@ function Suggester:Reset()
 	self.Mime:SetFocus(nil)
 end
 
-function Suggester:OnWordChanged(word, focus)
+function Suggester:OnWordChanged(word, focus, text)
 	widgetPool:ReleaseAll()
 	wipe(suggestions)
 	self.selectedWord, self.curIndex, self.maxIndex = nil, nil, nil;
-	env:GetAutoCorrectSuggestions(word, OnSuggestionsUpdatedCallback, MAX_DISPLAY_ENTRIES)
+	env:CancelSuggestions()
+	local choices,actions,menu=env:ChatChoices(focus,text)
+	local function display(result,iterator) OnSuggestionsUpdatedCallback(result,iterator,choices,actions) end
+	if choices then display({},function() return function() end end);CPAPI.Communication.Note('choices available',#choices) end
+	if not menu and word~='' and (not choices or db('smartPredict')) then
+		env:GetAutoCorrectSuggestions(word, display, MAX_DISPLAY_ENTRIES)
+	elseif not choices then display({},function() return function() end end) end
 	self.Mime:SetFocus(focus)
 end
 
@@ -77,6 +102,11 @@ function Suggester:SetIndex(index)
 		widget.Hilite:Show()
 		self.selectedWord = widget.Text:GetText()
 	end
+end
+
+function Suggester:ApplyChatChoice()
+	local callback=self.choiceActions and self.choiceActions[self.curIndex]
+	if callback then callback();return true end
 end
 
 function Suggester:GetSuggestion()

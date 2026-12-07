@@ -3,6 +3,67 @@ local env, db = CPAPI.GetEnv(...)
 local Ring = ConsolePortUtilityToggle; env.Frame = Ring;
 ---------------------------------------------------------------
 
+-- Use the same bottom bar and pooled glyphs as the Menu Ring. Only advertise
+-- keys whose effective binding still reaches the indicated action.
+function Ring:ShowSmartGuidance(set)
+	local handle=db.UIHandle
+	if not handle then return end
+	if not set then
+		if not self.smartHintSet then return end
+		self.smartHintSet=nil
+		if handle:IsHintFocus(self) then
+			handle:HideHintBar()
+			local prior=self.previousHintOwner
+			if prior and not prior:IsVisible() then prior=nil end
+			handle:SetHintFocus(prior,true)
+			if prior and self.previousHintsVisible then handle:RestoreHints() else handle:HideHintBar() end
+		end
+		handle:ClearHintsForFrame(self)
+		self.smartHintSet,self.previousHintOwner,self.previousHintsVisible=nil,nil,nil
+		CPAPI.JournalAdventure('smartRing',handle:IsHintFocus(self) and 'hintReleaseUnverified' or 'hintsReleased')
+		return
+	end
+	if not self.smartHintSet then
+		self.previousHintOwner=handle:GetHintFocus()
+		self.previousHintsVisible=handle.HintBar.presentationRequested
+	end
+	self.smartHintSet=set
+	handle:ResetHintBar()
+	handle:ClearHintsForFrame(self)
+	handle:SetHintFocus(self,true)
+	local shown={}
+	local function hint(key,binding,label)
+		if not key or CPAPI.GetBindingAction(key,true)~=binding then return end
+		local base=key:match('(PAD[%w]+)$')
+		if not base then return end
+		local text=label
+		if key~=base then
+			local mods=db.Hotkeys:GetButtonSlugForChord(key,true)
+			text=(mods and #mods>0 and table.concat(mods,'+') or key:sub(1,#key-#base-1))..'  '..label
+		end
+		local widget=handle:AddHint(key,text,base)
+		if widget and widget:IsShown() then shown[#shown+1]=key end
+	end
+	local prefix='CLICK '..self:GetName()..':'
+	local stick=self:GetAttribute('stick1')
+	local aim=stick=='Left' and 'Left stick' or stick=='Right' and 'Right stick' or stick=='Gyro' and 'Gyro'
+	local selectText=aim and (aim..' aim / '..(SELECT or 'Select')) or SELECT or 'Select'
+	if set=='Addons' then
+		hint('PAD1',prefix..'AddonPrimary',USE)
+		hint('PAD4',prefix..'AddonSecondary',SECONDARY or 'Secondary')
+		hint('PAD2',prefix..'AddonBack',BACK)
+	else
+		hint(self:GetAttribute('acceptButton'),prefix..(set=='Smart' and 'SmartAccept' or 'NestedAccept'),selectText)
+		local remove=self:GetAttribute(env.Attributes.RemoveButton)
+		if remove and not self:GetAttribute(env.Attributes.RemoveBlocked) then
+			hint(remove,'CLICK '..self.Remove:GetName()..':LeftButton',REMOVE)
+		end
+	end
+	for key in (self:GetAttribute('smartCloseBindings') or ''):gmatch('[^|]+') do hint(key,prefix..'Smart',CLOSE) end
+	if #shown==0 then handle:HideHintBar() end
+	CPAPI.JournalAdventure('smartRing',#shown==0 and 'noResolvedHints' or handle.HintBar:IsVisible() and 'hintsDisplayed' or 'hintsSuppressed',tostring(set)..' '..table.concat(shown,','))
+end
+
 function Ring:OnSizeChanged()
 	local width, height = self:GetSize()
 	if not CPAPI.IsModernVersion then self.BgRunes:SetSize(width * 0.8, height * 0.8) end
@@ -36,7 +97,8 @@ function Ring:RefreshOpeningHighlight()
 	local index=best and self:GetAim(best.x,best.y,best.len,size)
 	if index then
 		self.ActiveSlice:SetIndex(index, size)
-		self:ReflectStickPosition(self.axisInversion * best.x, self.axisInversion * best.y, best.len, self:IsValidThreshold(best.len))
+		local axis=self:GetAttribute("state")=="Smart" and 1 or self.axisInversion
+		self:ReflectStickPosition(axis * best.x, axis * best.y, best.len, self:IsValidThreshold(best.len))
 	else
 		self.ActiveSlice:SetOpacity(0)
 		self.Arrow:SetAlpha(0)
@@ -50,7 +112,9 @@ end
 
 function Ring:OnStickyIndexChanged()
 	self.stickyIndex = self:GetCurrentMetadataValue(env.Attributes.Sticky)
-	local enableStickySlice = self.stickySelect and self.stickyIndex;
+	local nested=self.NestedHighlight and self:NestedHighlight()
+	if nested then self.stickyIndex=nested end
+	local enableStickySlice = (nested or self.stickySelect) and self.stickyIndex;
 	self.StickySlice:SetShown(enableStickySlice)
 	if enableStickySlice then
 		self.StickySlice:SetAlpha(1)
@@ -84,7 +148,8 @@ function Ring:OnInput(x, y, len)
 	local index = self:GetAim(x,y,len,size)
 	local obj = self:SetFocusByIndex(index,index)
 	local valid = index ~= nil
-	local rot   = self:ReflectStickPosition(self.axisInversion * x, self.axisInversion * y, len, valid)
+	local axis=self:GetAttribute('state')=='Smart' and 1 or self.axisInversion
+	local rot = self:ReflectStickPosition(axis*x,axis*y, len, valid)
 	self:SetAnimations(obj, rot, len)
 
 	if self.stickyIndex then
@@ -125,15 +190,27 @@ function Ring:OnSelection(running)
 		local selected = self.ReportData
 		self.ReportData = nil;
 		if selected and selected.ring then
+			if self.smartHintSet then
+				CPAPI.JournalAdventure('smartRing','ringOpened',self:GetAttribute('state'))
+			end
 			self:SetFocusByIndex(nil)
 			db.Radial:ToggleFocusFrame(self, true)
 			self:RefreshOpeningHighlight()
+		end
+		if selected and selected.autoassigned and type(selected.action)=='number' then
+			local has=C_ActionBar and C_ActionBar.HasAction or HasAction
+			local populated=has and CPAPI.Scrub(has(selected.action))
+			CPAPI.JournalAdventure('utility',populated==nil and 'slotUnobservable' or populated and 'populatedSlotSelected' or 'emptySlotSelected',selected.action)
 		end
 		env:TriggerEvent('OnSelectionChanged', selected)
 	end
 end
 
 function Ring:OnSelectionAttributeAdded(attribute, value)
+	if attribute=='index' then
+		self:RememberNested(value)
+		if self.smartHintSet then CPAPI.JournalAdventure('smartRing','entrySelected',value) end
+	end
 	self.ReportData[attribute] = value;
 end
 

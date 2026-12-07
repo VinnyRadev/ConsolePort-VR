@@ -100,7 +100,13 @@ env:RegisterCallback('OnButtonFocus', function(self, button, focused)
 		end
 		local id=Container:GetSetForBindingSuffix(data.ring)
 		local set=id=='Addons' and self:GetAvailableSets(true).Addons or nil
-		if id=='~Consumables' then set=self.Consumables elseif id~='Addons' then set=self:GetSet(id) end
+		if id=='~ContextEmotes' then set=self.EmoteEntries and self.EmoteEntries[self.Frame:GetAttribute('emoteSet') or '~emoteGeneral']
+		elseif self.Toys and type(id)=='string' and (id=='~Toys' or id:match('^~toys%d+$')) then
+			local start=Container:GetAttribute('toyStart') or '~toys1'
+			set=self.Toys.pages[tonumber(id:match('%d+$') or start:match('%d+$')) or 1]
+		elseif self.Wardrobe and type(id)=='string' and (id=='~Wardrobe' or id:match('^~wardrobe%d+$')) then
+			set=self.Wardrobe.pages[tonumber(id:match('%d+$')) or self.Wardrobe.byID[self.Wardrobe.lastOutfit] or 1]
+		elseif id=='~Communication' then set=self.CommunicationEntries elseif id=='~Consumables' then set=self.Consumables elseif id~='Addons' then set=self:GetSet(id) end
 		self.NestedRing:SetData(button,set)
 	end
 end, env)

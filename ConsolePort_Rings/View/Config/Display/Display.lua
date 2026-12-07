@@ -1,76 +1,9 @@
 local env, db, L = CPAPI.GetEnv(...); L = env.L;
 ---------------------------------------------------------------
-local TutorialSetting = { OnChecked = nop };
----------------------------------------------------------------
-
-function TutorialSetting:PostMount()
-	self.BaseUpdateTooltip = self.UpdateTooltip;
-	self.UpdateTooltip = self.UpdateTooltipAndBackground;
-	self:HookScript('OnEnter', self.LockHighlight)
-	self:HookScript('OnLeave', self.UnlockHighlight)
-	-- The generic settings widget can apply disabled alpha during OnShow.
-	-- Only the Rings options presentation opts out of inherited dimming.
-	self:SetIgnoreParentAlpha(true)
-	local function showAtFullBrightness(row)
-		row:SetAlpha(1)
-		row.Text:SetTextColor(1,1,1,1)
-	end
-	self:SetNormalFontObject(GameFontHighlightLeft)
-	self:SetDisabledFontObject(GameFontHighlightLeft)
-	if self.CheckBorder then
-		local function showCheckBorder(row)
-			row.CheckBorder:SetColorTexture(1,.7451,0,1)
-		end
-		hooksecurefunc(self,'OnValueChanged',showCheckBorder)
-		showCheckBorder(self)
-	end
-	self:HookScript('OnShow',showAtFullBrightness)
-	showAtFullBrightness(self)
-	self:SetWidth(self:GetParent():GetWidth())
-	self.Text:SetPoint('LEFT', 8, 0)
-	if self.Input then
-		self.Input:SetWidth(min(self.Input:GetWidth(), self:GetWidth() * 0.4))
-	end
-
-	local normalTexture = self:GetNormalTexture()
-	normalTexture:SetPoint('TOPLEFT', -8, 0)
-	normalTexture:SetPoint('BOTTOMRIGHT', 8, 0)
-	local hiliteTexture = self:GetHighlightTexture()
-	hiliteTexture:SetPoint('TOPLEFT', -8, 0)
-	hiliteTexture:SetPoint('BOTTOMRIGHT', 8, 0)
-end
-
-function TutorialSetting:SetData(varID, data)
-	self:Mount({
-		name     = data.name;
-		varID    = varID;
-		field    = data;
-		newObj   = true;
-		owner    = env.Config;
-		registry = db;
-	})
-	self:PostMount()
-end
-
-function TutorialSetting:UpdateTooltipAndBackground(...)
-	self.BaseUpdateTooltip(self, ...)
-	if GameTooltip:IsOwned(self) then
-		CPAPI.ApplyNineSlice(
-			GameTooltip.NineSlice,
-			CPAPI.Backdrops.Dropdown,
-			GameTooltip.NineSlice:GetFrameLayoutTextureKit()
-		);
-		GameTooltip:SetHeight(GameTooltip:GetHeight() + 20)
-	end
-end
-
----------------------------------------------------------------
 local Display = {}; env.SharedConfig.Display = Display;
 ---------------------------------------------------------------
 
 function Display:OnLoad()
-	self.Tutorial = self.TutorialScroll.Content or self.TutorialScroll:GetScrollChild()
-	self.Tutorial:SetAlpha(1)
 	CPAPI.Specialize(self, env.SharedConfig.Env.Mixin.Background)
 	self:SetBackgroundInsets(4, -4, 4, 4)
 	self:AddBackgroundMaskTexture(self.BorderArt.BgMask)
@@ -98,7 +31,7 @@ end
 function Display:UpdateTutorial()
 	local shouldAnimate = self.isRingsPanelActive and self.isNoSetSelected;
 	if shouldAnimate then
-		self.TutorialScroll:SetFrameLevel(math.max(self:GetFrameLevel(), self.RingBlocker:GetFrameLevel()) + 1)
+		self.PreferencesButton:SetFrameLevel(math.max(self:GetFrameLevel(), self.RingBlocker:GetFrameLevel()) + 1)
 		if self.CreateTutorials then
 			self:CreateTutorials()
 		end
@@ -108,7 +41,7 @@ function Display:UpdateTutorial()
 		self.Animations:Cancel()
 		self:RestoreState()
 	end
-	self.TutorialScroll:SetShown(shouldAnimate)
+	self.PreferencesButton:SetShown(shouldAnimate)
 	self.RingBlocker:SetShown(shouldAnimate)
 end
 
@@ -123,28 +56,19 @@ end
 -- Tutorial
 ---------------------------------------------------------------
 function Display:CreateTutorials()
-	local layoutIndex = CreateCounter()
-	local header = CreateFrame('Frame', nil, self.Tutorial, 'CPPopupHeaderTemplate')
-	header:SetWidth(self.Tutorial:GetWidth())
-	header.layoutIndex = layoutIndex()
-	header.Text:SetText(OPTIONS)
-	header.Text:ClearAllPoints()
-	header.Text:SetPoint('LEFT', 8, 0)
-
-	-- Create basic variables
-	for varID, data in env.table.spairs(env.Variables, function(fields, a, b)
-		local iA, iB = fields[a].sort, fields[b].sort;
-		return iA < iB;
-	end) do
-		if not data.hide then
-			local widget = CreateFrame('CheckButton', nil, self.Tutorial, 'CPPopupButtonBaseTemplate')
-			Mixin(widget, env.SharedConfig.Env.Setting, TutorialSetting)
-			widget.layoutIndex = layoutIndex();
-			widget:SetData(varID, data)
-			widget:Show()
+	local button = self.PreferencesButton
+	button:SetText(L'Open Ring Preferences')
+	button:SetWidth(math.max(144, button:GetFontString():GetStringWidth() + 24))
+	button:SetScript('OnClick', function()
+		if not env.Config:IsEmbedded() then env.Config:Hide() end
+		ConsolePortConfig:Show()
+		ConsolePortConfig:SetCurrentPanel(SETTINGS)
+		local settings = ConsolePortConfig:GetCurrentPanel()
+		local group = settings and settings.index and settings.index.Rings
+		if group and group['Automatic Ring Generation'] then
+			settings:OnSubcatClicked('Automatic Ring Generation', group['Automatic Ring Generation'])
 		end
-	end
-	self.Tutorial:Layout()
+	end)
 
 	-- Create animations
 	local animations = CPAPI.CreateAnimationQueue()

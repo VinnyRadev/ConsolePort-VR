@@ -41,36 +41,10 @@
 							<Anchor point="BOTTOMRIGHT" relativeKey="$parent.RingContainer" x="0" y="0"/>
 						</Anchors>
 					</Frame>
-					<ScrollFrame parentKey="TutorialScroll" inherits="ScrollFrameTemplate, CPScrollFrameSettingsTemplate" hidden="true">
-						<Size x="330"/>
-						<Anchors>
-							<Anchor point="TOPLEFT" x="20" y="-16"/>
-							<Anchor point="BOTTOMLEFT" x="20" y="16"/>
-						</Anchors>
-						<ScrollChild><Frame parentKey="Content" inherits="VerticalLayoutFrame">
-						<Size x="320"/>
-						<Anchors>
-							<Anchor point="TOPLEFT"/>
-						</Anchors>
-						<KeyValues>
-							<KeyValue key="spacing" value="4" type="number"/>
-						</KeyValues>
-						<Layers>
-							<Layer level="BACKGROUND">
-								<Texture parentKey="Background" inherits="CPCardNormalTexture" alpha="0.5">
-									<Anchors>
-										<Anchor point="TOPLEFT" x="-20" y="20"/>
-										<Anchor point="BOTTOMRIGHT" x="20" y="-20"/>
-									</Anchors>
-									<KeyValues>
-										<KeyValue key="atlas" value="glues-characterselect-card-drag" type="string"/>
-										<KeyValue key="ignoreInLayout" value="true" type="boolean"/>
-									</KeyValues>
-								</Texture>
-							</Layer>
-						</Layers>
-					</Frame></ScrollChild>
-					</ScrollFrame>
+					<Button parentKey="PreferencesButton" inherits="UIPanelButtonTemplate" hidden="true">
+						<Size x="164" y="26"/>
+						<Anchors><Anchor point="TOPLEFT" x="20" y="-16"/></Anchors>
+					</Button>
 					<Frame parentKey="Details" setAllPoints="true" hidden="false">
 						<Frames>
 							<Frame parentKey="IconSelector" inherits="CPIconSelector" frameStrata="HIGH">

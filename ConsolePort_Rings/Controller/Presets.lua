@@ -619,10 +619,18 @@ local eventRings = {
 	QUEST_LOG_UPDATE = {'smart'},
 	UPDATE_EXTRA_ACTIONBAR = {'smart'},
 }
+if env.Toys then eventRings.UPDATE_MACROS={};eventRings.ACTIONBAR_SLOT_CHANGED={} end
 if CPAPI.IsCamelotVersion and CPAPI.IsEventValid('SKILL_LINES_CHANGED') then
 	eventRings.SKILL_LINES_CHANGED={'professions','smart'}
 end
 frame:SetScript('OnEvent', function(_, event, id, success)
+	if env.Toys and (event=='UPDATE_MACROS' or event=='ACTIONBAR_SLOT_CHANGED') then
+		if ((event=='UPDATE_MACROS' and env.Toys.watchesMacros) or (event=='ACTIONBAR_SLOT_CHANGED' and env.Toys.watchesSlots)) and not env.Toys.assignmentQueued then
+			env.Toys.assignmentQueued=true
+			RunNextFrame(function() env.Toys.assignmentQueued=nil;env.Frame:QueueRefresh() end)
+		end
+		return
+	end
 	if event=='PLAYER_LEAVING_WORLD' then
 		loading=true
 		wipe(pendingItems)
@@ -644,7 +652,10 @@ frame:SetScript('OnEvent', function(_, event, id, success)
 		return
 	end
 	if event == 'ADDON_LOADED' then registryReady = nil; watchRegistration() end
-	if event == 'NEW_TOY_ADDED' or event == 'TOYS_UPDATED' or event == 'PLAYER_ENTERING_WORLD' then travelToys = nil end
+	if event == 'NEW_TOY_ADDED' or event == 'TOYS_UPDATED' or event == 'PLAYER_ENTERING_WORLD' then
+		travelToys=nil
+		if env.Toys then env.Toys:CollectionEvent(event,id) end
+	end
 	if supported('mounts') and db('ringGeneratemounts') and (event == 'ZONE_CHANGED' or event == 'ZONE_CHANGED_INDOORS' or event == 'ZONE_CHANGED_NEW_AREA' or event == 'SPELLS_CHANGED') then
 		if flightAllowed() ~= lastFlight or inVashjir() ~= lastVashjir then dirty.mounts = true end
 		if (event == 'ZONE_CHANGED' or event == 'ZONE_CHANGED_INDOORS') and not dirty.mounts then return end

@@ -23,11 +23,12 @@ env.Variables = {
 	ringGeneratemarkers = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratemarkers)); name = 'Generate Marker Ring'; desc = 'Automatically update this ring. Clearing the check makes it manual.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratemarkers); };
 	ringGeneratepings = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratepings)); name = 'Generate Ping Ring'; desc = 'Automatically update the Ping Ring.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratepings); };
 	ringPetsEnabled = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetsEnabled)); name = 'Enable Battle Pet Ring'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetsEnabled); };
-	ringGeneratepets = _{Data.Bool(true); name = 'Automatically generate Battle Pet Ring'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratepets); };
-	ringPetLevel = _{Data.Bool(true); name = 'Prefer higher-level pets'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetLevel); };
-	ringPetFavorites = _{Data.Bool(true); name = 'Prefer favorites in ties'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavorites); };
-	ringPetUnique = _{Data.Bool(true); name = 'One pet per species'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetUnique); };
-	ringPetFavoritesOnly = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly)); name = 'Only favorite pets'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly); };
+	ringGeneratepets = _{deps = { ringPetsEnabled = true }; Data.Bool(true); name = 'Automatically generate Battle Pet Ring'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratepets); };
+	ringPetLevel = _{deps = { ringPetsEnabled = true }; Data.Bool(true); name = 'Prefer higher-level pets'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetLevel); };
+	ringPetFavorites = _{deps = { ringPetsEnabled = true }; Data.Bool(true); name = 'Prefer favorites in ties'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavorites); };
+	ringPetUnique = _{deps = { ringPetsEnabled = true }; Data.Bool(true); name = 'One pet per species'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetUnique); };
+	ringPetFavoritesOnly = _{deps = { ringPetsEnabled = true }; Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly)); name = 'Only favorite pets'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly); };
+	smartCommunicationRing = _{Data.Bool(true); name='Communication Ring'; desc='Show contextual chat phrases and favorites in the Smart Ring. Selecting a phrase sends it to the displayed channel.'; };
 	ringGenerateaddons = _{Data.Bool(true); name = 'Generate Addon Ring'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGenerateaddons); };
 	ringGeneratesmart = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratesmart)); name = 'Generate Smart Ring'; desc = 'Automatically update this ring. Clearing the check makes it manual.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratesmart); };
 	ringStickySelect = _{Data.Bool(true);
@@ -35,8 +36,8 @@ env.Variables = {
 		desc = 'Selecting an item on a ring will stick until another item is chosen.';
 	};
 	ringPrimaryStick = _{Data.Select(DEFAULT, DEFAULT, 'Movement', 'Camera', 'Gyro');
-		name = 'Primary Stick';
-		desc = 'Stick to use for this ring. Default follows the radial menu primary stick.';
+		name = 'Utility ring stick override';
+		desc = 'Choose the stick for utility rings. Default uses the default ring stick. Mount and Travel use the camera stick.';
 		advd = true;
 	};
 	ringPosition = _{Data.Point {
@@ -45,7 +46,7 @@ env.Variables = {
 			x        = { Data.Number(0, 1, true) };
 			y        = { Data.Number(0, 1, true) };
 		};
-		name  = 'Position';
+		name  = 'Utility ring position';
 		desc  = 'Screen position of the ring.';
 		frame = 'ConsolePortUtilityToggle';
 	};

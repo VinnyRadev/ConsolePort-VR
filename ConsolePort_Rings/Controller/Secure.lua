@@ -30,13 +30,14 @@ Secure:CreateEnvironment({
 		local invertY = self:GetAttribute('axisInversion')
 
 		local trigger
-		if LAST ~= 'ContextEmotes' and set ~= 'Smart' and not self::GetContextAttribute('state', true) then trigger = self::GetButtonsHeld() end
+		if LAST ~= '~Communication' and LAST ~= 'ContextEmotes' and set ~= 'Smart' and not self::GetContextAttribute('state', true) then trigger = self::GetButtonsHeld() end
 		self:SetAttribute(%q, trigger)
 		self:SetAttribute('state', set)
 
 		local itemScale = itemSize / 64;
 		for i, action in ipairs(RING) do
 			local x, y = radial::GetPointForIndex(i, numActive, radius)
+			if set=='Smart' then x,y=x*invertY,y*invertY end
 			local widget = self:GetFrameRef(self::GetButtonRef(set, i))
 
 			control:RunFor(widget, widget:GetAttribute('UpdateState'), set)
@@ -74,6 +75,20 @@ Secure:CreateEnvironment({
 		self:::OnSelectionAttributeAdded('index', index)
 
 		local slot = RING[index];
+		if INFO and self:GetAttribute('state')~='Smart' and not (slot.ring and self:GetAttribute('state'):sub(1,5)=='~toys') then INFO.acceptIndex=index end
+		if slot.type=='toy' and self:GetAttribute('state'):sub(1,5)=='~toys' then self:::ObserveToy(slot.toy) end
+		if slot.outfit then
+			self:SetAttribute('wardrobeStart',self:GetAttribute('state'))
+			local blocked=SecureCmdOptionParse('[combat] 1')~=nil
+			self:::ObserveOutfit(slot.outfit,blocked)
+			if not blocked then
+				self:SetAttribute('outfit-index',slot.outfitIndex)
+				self:SetAttribute('action','change')
+				self:SetAttribute(TYPE,'outfit')
+			end
+			self:::OnSelection(false)
+			return false
+		end
 		if explicit and slot.ring and META[slot.ring] and META[slot.ring].singleAction then
 			local child = DATA[slot.ring]
 			if child and #child==1 then
@@ -125,6 +140,12 @@ Secure:CreateEnvironment({
 	-----------------------------------------------------------
 	SwitchRing = ([[
 		local set = tostring(...)
+		if set=='~Wardrobe' then set=self:GetAttribute('wardrobeStart') end
+		if set=='~Toys' then set=self:GetAttribute('toyStart') end
+		local toys=set and set:sub(1,5)=='~toys'
+		local wardrobe=set and set:sub(1,9)=='~wardrobe'
+		local emotes = set == '~ContextEmotes'
+		if emotes then set = self::GetRingSetFromButton('ContextEmotes') end
 		if not DATA[set] then return false end
 		local fromSmart = SWAP.smart or self:GetAttribute('state') == 'Smart';
 		self::ClearContext()
@@ -140,7 +161,7 @@ Secure:CreateEnvironment({
 		self::DrawSelectedRing(set)
 		self:SetAttribute(trigger, nil)
 		if set ~= 'Addons' then
-			if set ~= '~Consumables' then self::SetRemoveBinding(true) end
+			if not wardrobe and not toys and not emotes and set ~= '~Consumables' and set ~= '~Communication' then self::SetRemoveBinding(true) end
 			self::SetAcceptBinding(true, 'NestedAccept')
 		end
 		SWAP.smart = fromSmart
@@ -153,6 +174,9 @@ Secure:CreateEnvironment({
 		end
 		self:::OnStickyIndexChanged()
 		self:::PresentSecondary()
+		if wardrobe then self:::ObserveWardrobePage(set) end
+		if toys then self:SetAttribute('toyStart',set);self:::ObserveToyPage(set) end
+		self:::ShowSmartGuidance(fromSmart and set)
 		return true
 	]]):format(env.Attributes.TriggerButton, env.Attributes.PressAndHold);
 	GetContextAttribute = [[
@@ -253,17 +277,9 @@ Secure:CreateEnvironment({
 		local key = %q;
 		local set = self:GetAttribute('state')
 		INFO[key] = index;
-		if set ~= '~Consumables' and LAST ~= 'ContextEmotes' then self:::SafeSetMetadata(set, key, index) end
+		if not INFO.emotes and set ~= '~Consumables' and set ~= '~Communication' and LAST ~= 'ContextEmotes' then self:::SafeSetMetadata(set, key, index) end
 	]]):format(env.Attributes.Sticky);
-	InjectStickyIndex = [[
-		local index = ...;
-		if index then
-			self::SaveStickyIndex(index)
-		else
-			index = self::GetStickyIndex()
-		end
-		return index;
-	]];
+	InjectStickyIndex = CPAPI.RadialStickySelection;
 	-----------------------------------------------------------
 	-- Actions
 	-----------------------------------------------------------
@@ -281,10 +297,10 @@ Secure:CreateEnvironment({
 			self:SetAttribute('stick', stick)
 			self:::OnNestedStickChanged(stick)
 		end
-		if set ~= '~Consumables' and button ~= 'ContextEmotes' then self:::CheckCursorInfo(set)
+		if set ~= '~Consumables' and set ~= '~Communication' and button ~= 'ContextEmotes' then self:::CheckCursorInfo(set)
 		else self:SetAttribute('removeButtonBlocked',true) end
 		self::DrawSelectedRing(set)
-		if set ~= '~Consumables' and set ~= 'Addons' and button ~= 'ContextEmotes' then self::SetRemoveBinding(true) end
+		if set ~= '~Consumables' and set ~= '~Communication' and set ~= 'Addons' and button ~= 'ContextEmotes' then self::SetRemoveBinding(true) end
 		if switching then
 			self:::PresentSecondary()
 			self:::RefreshOpeningHighlight()
@@ -293,8 +309,10 @@ Secure:CreateEnvironment({
 		if not pressAndHold and set ~= 'Addons' then
 			self::SetAcceptBinding(true, set == 'Smart' and 'SmartAccept' or button)
 		end
+		self:::ShowSmartGuidance(set=='Smart' and set)
 	]];
 	ResetSession = [[
+		self:::ShowSmartGuidance(nil)
 		self::ClearContext()
 		layers::ReleaseAll(self:GetName())
 		LAST, RING, INFO = nil, nil, nil
@@ -317,10 +335,12 @@ Secure:CreateEnvironment({
 			return
 		end
 		local aimed=index
+		local smartAccept=explicit and (LAST=='Smart' or SWAP.smart)
 		if stickySelect and not SWAP.state then
 			index = self::InjectStickyIndex(index)
 		end
-		if not self::CommitAction(index, explicit and aimed) then
+		if smartAccept and SWAP.state and not index then index=INFO.acceptIndex end
+		if not self::CommitAction(index, explicit and (aimed or smartAccept and index)) then
 			self::Disable()
 		end
 	]];
@@ -362,7 +382,8 @@ Secure:CreateEnvironment({
 				local index,boundary=self::SelectionIndex(SWAP.pressIndex)
 				SWAP.pressIndex=nil
 				if boundary then return end
-				if index and RING and RING[index] then self:::CallCustom(index,button=='AddonSecondary' and 'addonSecondary' or 'addonPrimary') end
+				if not index and button=='AddonPrimary' and SWAP.smart then index=INFO.acceptIndex end
+				if index and RING and RING[index] then INFO.acceptIndex=index;self:::RememberNested(index); self:::CallCustom(index,button=='AddonSecondary' and 'addonSecondary' or 'addonPrimary') end
 				self::Disable()
 			end
 			return
@@ -383,7 +404,7 @@ Secure:CreateEnvironment({
 			end
 			return
 		end
-		local baseHold = button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self:GetAttribute('pressAndHold')
+		local baseHold = button ~= '~Communication' and button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self:GetAttribute('pressAndHold')
 		if self:IsShown() and (SWAP.state or LAST ~= button) then
 			if (baseHold and down) or (not baseHold and not down) then
 				self::Enable(button, self:GetAttribute('stickySelect'), baseHold)
@@ -391,7 +412,7 @@ Secure:CreateEnvironment({
 			return
 		end
 		local stickySelect = self::GetContextAttribute(%q)
-		local pressAndHold = button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self::GetContextAttribute(%q)
+		local pressAndHold = button ~= '~Communication' and button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self::GetContextAttribute(%q)
 
 		if pressAndHold then
 			self::Hold(button, down, stickySelect, pressAndHold)
@@ -508,13 +529,167 @@ if ConsolePortContextEmotes then
 	Secure:Hook(ConsolePortContextEmotes,'OnClick',[[control::Main('ContextEmotes',false)]])
 end
 
+if ConsolePortCommunicationRing then
+	Secure:Hook(ConsolePortCommunicationRing,'OnClick',[[control::Main('~Communication',false)]])
+end
+local communicationDirty=true
+local contextKey,contextChannel
+local function refreshCommunication(force)
+	local kind,channel=CPAPI.Communication.Context()
+	if not force and kind==contextKey and channel==contextChannel then return end
+	contextKey,contextChannel=kind,channel
+	communicationDirty=true
+	if not Secure:IsShown() then Secure:QueueRefresh() end
+end
+db:RegisterCallback('OnCommunicationListChanged',function() refreshCommunication(true) end)
+db:RegisterCallback('Settings/smartCommunicationRing',function() refreshCommunication(true) end)
+local groupEvents=CreateFrame('Frame')
+groupEvents:RegisterEvent('PLAYER_ENTERING_WORLD')
+groupEvents:RegisterEvent('GROUP_ROSTER_UPDATE')
+groupEvents:RegisterEvent('ZONE_CHANGED_NEW_AREA')
+groupEvents:SetScript('OnEvent',function() refreshCommunication(false) end)
+Secure:HookScript('OnHide',function() if communicationDirty then Secure:QueueRefresh() end end)
+
+-- Only the native Midnight outfit system can supply switchable account outfits.
+local outfitAPI=CPAPI.IsRetailVersion and C_TransmogOutfitInfo
+if outfitAPI and outfitAPI.GetOutfitInfo and outfitAPI.GetOutfitsInfo and outfitAPI.ChangeToOutfit and outfitAPI.GetActiveOutfitID then
+	local wardrobe={pages={},byID={},dirty=true}
+	env.Wardrobe=wardrobe
+	local pending,queued
+	local events=CreateFrame('Frame')
+	local function note(stage,detail) CPAPI.JournalAdventure('wardrobe',stage,detail) end
+	function wardrobe:Read()
+		self.dirty=false
+		-- Native list contains purchased slots. The native outfit lock controls Situations, not slot ownership.
+		local rows={}
+		for _,row in ipairs(outfitAPI.GetOutfitsInfo() or {}) do
+			if row.playerFacingOutfitIndex and row.playerFacingOutfitIndex>0 and not row.isDisabled then
+				rows[#rows+1]=row
+			end
+		end
+		table.sort(rows,function(a,b)return a.playerFacingOutfitIndex<b.playerFacingOutfitIndex end)
+		self.pages,self.byID={},{}
+		local active=outfitAPI.GetActiveOutfitID()
+		for i,row in ipairs(rows) do
+			local page=math.ceil(i/8)
+			self.pages[page]=self.pages[page] or {}
+			self.byID[row.outfitID]=page
+			table.insert(self.pages[page],{type='custom',outfit=row.outfitID,outfitIndex=row.playerFacingOutfitIndex,name=row.name,icon=row.icon,active=row.outfitID==active})
+		end
+		CPAPI.JournalInterfaceState('wardrobe','unlocked',#rows)
+		CPAPI.JournalInterfaceState('wardrobe','pages',#self.pages)
+	end
+	local function observe(final)
+		if not pending then return end
+		local active=outfitAPI.GetActiveOutfitID()
+		if active==pending or final then
+			note(active==pending and 'activeObserved' or 'activeMismatch',tostring(pending)..'/'..tostring(active))
+			pending=nil
+			events:UnregisterEvent('UI_ERROR_MESSAGE')
+		end
+	end
+	function wardrobe:ObserveSelection(id,blocked)
+		if pending then observe(true) end
+		if blocked then note('combatRestricted',id);return end
+		if outfitAPI.GetActiveOutfitID()==id then note('alreadyActive',id);return end
+		pending=id
+		events:RegisterEvent('UI_ERROR_MESSAGE')
+		note('requested',id)
+		self.requestSerial=(self.requestSerial or 0)+1
+		local serial=self.requestSerial
+		C_Timer.After(1,function() if serial==self.requestSerial then observe(true) end end)
+	end
+	function Secure:ObserveWardrobePage(set)
+		note('pageOpened',set)
+		CPAPI.JournalInterfaceState('wardrobe','highlightedIndex',self.stickyIndex)
+	end
+	function Secure:ObserveOutfit(id,blocked) wardrobe:ObserveSelection(id,blocked) end
+	
+	events:RegisterEvent('TRANSMOG_OUTFITS_CHANGED')
+	events:RegisterEvent('TRANSMOG_DISPLAYED_OUTFIT_CHANGED')
+	events:SetScript('OnEvent',function(_,event,...)
+		if event=='UI_ERROR_MESSAGE' then
+			if pending then note('concurrentNativeError',CPAPI.Scrub((...))) end
+			return
+		end
+		wardrobe.dirty=true
+		if event=='TRANSMOG_DISPLAYED_OUTFIT_CHANGED' then
+			observe(false)
+			CPAPI.JournalInterfaceState('wardrobe','active',outfitAPI.GetActiveOutfitID())
+			if outfitAPI.GetOutfitSituationsEnabled then CPAPI.JournalInterfaceState('wardrobe','situations',outfitAPI.GetOutfitSituationsEnabled()) end
+		end
+		if queued then return end
+		queued=true
+		RunNextFrame(function() queued=nil;Secure:QueueRefresh() end)
+	end)
+end
+
+-- Sort a runtime view, keeping the owner's saved indices for edits and sticky selection.
+local smartOrder={CPAPI.DefaultRingSetID,'Pings','TargetMarkers','Professions','BattlePets','~Wardrobe','~Toys','Travel','Mounts','~Consumables','~ContextEmotes','~Communication'}
+local lastDisplayOrder = {}
+local orderRank={}
+for i,id in ipairs(smartOrder) do orderRank[tostring(id)]=i end
+local function smartView(set,communication)
+	local entries,origins,display={},{},{}
+	local function add(action,original)
+		entries[#entries+1]={action=action,original=original,rank=orderRank[tostring(action.ring)] or 13,sequence=#entries+1}
+	end
+	for i,action in ipairs(set) do add(action,i) end
+	local function generated(id) add(env.SecureHandlerMap.ring(id)) end
+	if env.Wardrobe and #env.Wardrobe.pages>0 then generated('~Wardrobe') end
+	if env.Toys and #env.Toys.pages>0 then generated('~Toys') end
+	if env.Consumables and #env.Consumables>0 then generated('~Consumables') end
+	if ConsolePortContextEmotes then generated('~ContextEmotes') end
+	if #communication>0 then generated('~Communication') end
+	table.sort(entries,function(a,b)
+		if a.rank==b.rank then return a.sequence<b.sequence end
+		return a.rank<b.rank
+	end)
+	local changed = #entries ~= #lastDisplayOrder
+	for i,entry in ipairs(entries) do
+		origins[i]=entry.original
+		if entry.original then display[entry.original]=i end
+		local id=entry.action.ring and tostring(entry.action.ring) or 'action'
+		if lastDisplayOrder[i]~=id then changed=true; lastDisplayOrder[i]=id end
+		entries[i]=entry.action
+	end
+	if changed then
+		for i=#lastDisplayOrder,#entries+1,-1 do lastDisplayOrder[i]=nil end
+		CPAPI.JournalAdventure('smartRing','displayOrder',table.concat(lastDisplayOrder,','))
+	end
+	return entries,origins,display
+end
 local singletonKeys={Professions='professions',Mounts='mounts',Travel='travel',BattlePets='pets'}
 function Secure:RefreshAll()
 	if InCombatLockdown() then return db:RunSafeKey(self,self.RefreshAll,self) end
 	if not env.IsDataReady then return end
-	self:ClearAllActions()
+	local sets=env:GetAvailableSets()
+	local toys=env.Toys
+	local keep=toys and not toys:Prepare(sets) and toys.secureSize
+	self:ClearAllActions(keep)
+	self.selectionEntries={}
+	if keep then for set,ids in pairs(toys.identities) do self.selectionEntries[set]=ids end end
+	if ConsolePortManagedRings then
+		self.nestedSelections=ConsolePortManagedRings.selectionMemory or self.nestedSelections or {}
+		ConsolePortManagedRings.selectionMemory=self.nestedSelections
+		if env.Wardrobe then env.Wardrobe.lastOutfit=tonumber(self.nestedSelections.lastOutfit) end
+	end
+	if env.Wardrobe and env.Wardrobe.dirty then env.Wardrobe:Read() end
+	communicationDirty=false
+	local comm=CPAPI.Communication
+	local kind,channel=comm.Context()
+	local entries={}
+	if db('smartCommunicationRing') then
+		for _,source in ipairs({kind,'favorites'}) do
+			for i in ipairs(comm.List(source)) do
+				entries[#entries+1]={type='custom',communication=i,phraseSource=source,communicationContext=kind,destination=channel}
+			end
+		end
+	end
+	env.CommunicationEntries=entries
+	self.folioIndex=nil
 	local numButtons = 0;
-	for setID, set in env:EnumerateAvailableSets() do
+	for setID, set in db.table.spairs(sets) do
 		local metadata = set[env.Attributes.MetadataIndex]
 		local key=singletonKeys[setID]
 		if key and #set==1 and db('ringGenerate'..key) and ConsolePortManagedRings and ConsolePortManagedRings[key] then
@@ -523,16 +698,28 @@ function Secure:RefreshAll()
 				metadata=CopyTable(metadata);metadata.singleAction=true
 			end
 		end
+		if setID=='Smart' then
+			set,self.smartOrigins,self.smartDisplay=smartView(set,entries)
+			metadata=CopyTable(metadata)
+			local key=env.Attributes.Sticky
+			metadata[key]=self.smartDisplay[metadata[key]]
+			self.smartSticky=metadata[key]
+		end
 		self:AddSecureMetadata(setID, metadata)
-		for i, action in ipairs(set) do
-			self:AddSecureAction(setID, i, action)
+		for i,action in ipairs(set) do self:AddSecureAction(setID,i,action) end
+		local count=#set
+		if setID==CPAPI.DefaultRingSetID and env.GetFolioInfo and env.GetFolioInfo() then
+			count=count+1
+			self:AddSecureAction(setID,count,{type='custom',omniumFolio=true})
+			self.folioIndex=count
 		end
-		local size=#set
-		if setID=='Smart' and env.Consumables and #env.Consumables>0 then
-			size=size+1
-			self:AddSecureAction(setID,size,env.SecureHandlerMap.ring('~Consumables'))
-		end
-		numButtons=math.max(numButtons,size)
+		numButtons=math.max(numButtons,count)
+	end
+	if #entries>0 then
+		self:AddSecureMetadata('~Communication',{})
+		for i,entry in ipairs(entries) do self:AddSecureAction('~Communication',i,entry) end
+		numButtons=math.max(numButtons,#entries)
+		comm.Note('ring context prepared',kind)
 	end
 	if env.Consumables and #env.Consumables>0 then
 		self:AddSecureMetadata('~Consumables',{})
@@ -540,14 +727,68 @@ function Secure:RefreshAll()
 		numButtons=math.max(numButtons,#env.Consumables)
 	end
 	if ConsolePortContextEmotes then
+		env.EmoteEntries={}
 		for context,tokens in pairs(emotes) do
 			local set='~emote'..context
-			self:AddSecureMetadata(set,{})
+			local entries={}
+			env.EmoteEntries[set]=entries
+			self:AddSecureMetadata(set,{emotes=true})
 			for index,token in ipairs(tokens) do
-				self:AddSecureAction(set,index,{type='custom',emote=token,icon=emoteIcons[token]})
+				entries[index]={type='custom',emote=token,icon=emoteIcons[token]}
+				self:AddSecureAction(set,index,entries[index])
 			end
 			numButtons=math.max(numButtons,#tokens)
 		end
+	end
+	local function installPages(w,prefix)
+		local size=0
+		for i,rows in ipairs(w.pages) do
+			local set=prefix..i
+			self:AddSecureMetadata(set,{})
+			for j,action in ipairs(rows) do self:AddSecureAction(set,j,action) end
+			local n=#rows
+			for _,step in ipairs({-1,1}) do
+				if w.pages[i+step] then
+					n=n+1
+					local action=env.SecureHandlerMap.ring(prefix..(i+step))
+					action.page=i+step
+					action.pageStep=step
+					self:AddSecureAction(set,n,action)
+				end
+			end
+			size=math.max(size,n)
+		end
+		numButtons=math.max(numButtons,size)
+		return size
+	end
+	if toys then
+		if keep then
+			for i=1,keep do self:TryAcquireRegistered(i) end
+			numButtons=math.max(numButtons,keep)
+		else
+			toys.secureSize=installPages(toys,'~toys')
+			toys.identities={}
+			for i=1,#toys.pages do local k='~toys'..i;toys.identities[k]=self.selectionEntries[k] end
+		end
+		local memory=self.nestedSelections or {}
+		local page=toys.byID[memory.lastToy]
+		if memory.toyPage and memory.toyPage~=memory.toyPickedPage then page=memory.toyPage end
+		self:SetAttribute('toyStart','~toys'..math.max(1,math.min(page or 1,#toys.pages)))
+	end
+	if env.Wardrobe then
+		local w=env.Wardrobe
+		installPages(w,'~wardrobe')
+		self:SetAttribute('wardrobeStart','~wardrobe'..(w.byID[w.lastOutfit] or 1))
+	end
+	if self.nestedSelections then
+		for id in pairs(self.nestedSelections) do
+			if id~='lastOutfit' and id~='lastToy' and id~='toyPage' and id~='toyPickedPage' and not self.selectionEntries[id] and not tostring(id):match('^~') and not env:GetSet(self:GetSetID(id),true) then self.nestedSelections[id]=nil end
+		end
+	end
+	-- Resolve saved identities against the newly built view before entering secure input.
+	for set in pairs(self.selectionEntries) do
+		local index=not (keep and toys.identities[set]) and self:NestedHighlight(set)
+		if index then self:AddSecureMetadata(set,{acceptIndex=index}) end
 	end
 	self:SetAttribute('numButtons', numButtons)
 	if self:IsShown() then
@@ -557,15 +798,19 @@ function Secure:RefreshAll()
 			elseif set then
 				self::DrawSelectedRing(set)
 				self:::OnPostShow()
+				self:::ShowSmartGuidance((LAST=='Smart' or SWAP.smart) and set)
 			end
 		]])
 	end
 end
 
-function Secure:ClearAllActions()
-	self:Execute('wipe(DATA); wipe(META)')
+function Secure:ClearAllActions(keepToys)
+	if keepToys then
+		self:Execute([[for k in pairs(DATA) do if k:sub(1,5)~='~toys' then DATA[k]=nil end end
+			for k in pairs(META) do if k:sub(1,5)~='~toys' then META[k]=nil end end]])
+	else self:Execute('wipe(DATA); wipe(META)') end
 	for button in self:EnumerateActive() do
-		button:ClearStates()
+		button:ClearStates(keepToys and '~toys')
 	end
 	self:ReleaseAll()
 end
@@ -602,6 +847,12 @@ function Secure:AddSecureAction(set, idx, info)
 		return -- TODO: not good, we end up with missing indices.
 	end
 	button:SetState(set, kind, action)
+	if self.selectionEntries then
+		local id=self:GetSelectionIdentity(info,action)
+		local key=tostring(set)
+		self.selectionEntries[key]=self.selectionEntries[key] or {}
+		self.selectionEntries[key][idx]=id
+	end
 
 	local args, body = { container = tostring(set), slot = idx }, [[
 		local ring = DATA[{container}];
@@ -617,7 +868,7 @@ function Secure:AddSecureAction(set, idx, info)
 		end
 	]];
 
-	local parseInfo = extraInfo and CreateFromMixins(info, extraInfo) or info;
+	local parseInfo = info.collectionToy and {type='toy',toy=info.collectionToy} or info.outfit and {outfit=info.outfit,outfitIndex=info.outfitIndex} or extraInfo and CreateFromMixins(info, extraInfo) or info;
 	for key, value in pairs(parseInfo) do
 		body = ('%s\n slot.%s = {%s}'):format(body, key, key)
 		args[key] = value;
@@ -663,6 +914,7 @@ end
 function Secure:OnSmartBindingsChanged()
 	local keys = db.Gamepad:GetBindingKey(self:GetBindingForSet('Smart'), true)
 	self:SetAttribute('smartCloseBindings', '|'..table.concat(keys, '|')..'|')
+	if self.smartHintSet then self:ShowSmartGuidance(self.smartHintSet) end
 end
 
 db:RegisterSafeCallback('OnNewBindings', Secure.OnSmartBindingsChanged, Secure)
@@ -728,3 +980,146 @@ env:AddLoader(function(self)
 	self:OnStickySelectChanged()
 	self:OnPressAndHoldChanged()
 end)
+-- The Midnight landing page owns its unlock, rune purchases and confirmations.
+if CPAPI.IsRetailVersion then
+	local function info()
+		local page=ExpansionLandingPage
+		local overlay=page and page.overlayFrame
+		if not overlay or not overlay.RunesOfPowerFrame or not page.GetOverlayMinimapDisplayInfo
+			or not MidnightLandingOverlayMixin or not MidnightLandingOverlayMixin.IsOverlayUnlocked()
+			or type(ToggleExpansionLandingPage)~='function' then return end
+		local display=page:GetOverlayMinimapDisplayInfo()
+		if display and display.title and display.normalAtlas then return display,overlay end
+	end
+	env.GetFolioInfo=info
+	local function journal(stage,detail) CPAPI.JournalAdventure('folio',stage,detail) end
+	function env.OpenFolio()
+		local display,overlay=info()
+		if not display or InCombatLockdown() then journal('unavailableAtSelection');return end
+		journal('openRequested')
+		if not ExpansionLandingPage:IsShown() then ToggleExpansionLandingPage() end
+		journal(overlay:IsVisible() and 'openObserved' or 'openUnverified')
+	end
+	EventUtil.ContinueOnAddOnLoaded('Blizzard_ExpansionLandingPage',function()
+		local page=ExpansionLandingPage
+		if not page then return end
+		ConsolePort:AddInterfaceCursorFrame(page)
+		local hooked=setmetatable({},{__mode='k'})
+		local prior,pending
+		local function rank(button)
+			local data=button.GetNodeInfo and button:GetNodeInfo()
+			return data and CPAPI.Scrub(data.activeRank)
+		end
+		local function observeRank()
+			if not pending then return end
+			local button=pending.button
+			local current=rank(button)
+			if button:GetNodeID()==pending.id and current and current~=pending.rank then
+				journal('runeRankChanged',pending.id)
+				pending=nil
+			end
+		end
+		local function belongs(node)
+			while node and not node:IsForbidden() do
+				if node==page then return true end
+				node=node:GetParent()
+			end
+			return false
+		end
+		local function focus()
+			local _,overlay=info()
+			if not overlay or not overlay:IsVisible() then return end
+			local tree=overlay.RunesOfPowerFrame
+			local first
+			if ConsolePortCursor and ConsolePortCursor.RegisterFolioChoiceTree then ConsolePortCursor:RegisterFolioChoiceTree(tree) end
+			if tree.talentButtonCollection and tree.EnumerateAllTalentButtons then
+				for button in tree:EnumerateAllTalentButtons() do
+					if not button:IsForbidden() and button:IsVisible() then
+						if not hooked[button] and button:HasScript('OnClick') then
+							if button.GetNodeID and button.GetNodeInfo and button:HasScript('PreClick') then
+								button:HookScript('PreClick',function(self)
+									if pending then journal('runeOutcomeUnverified',pending.id) end
+									local before=rank(self)
+									pending=before and {button=self,id=self:GetNodeID(),rank=before}
+								end)
+								hooksecurefunc(button,'UpdateNodeInfo',observeRank)
+							end
+							button:HookScript('OnEnter',function(self)
+								if ConsolePortCursor and ConsolePortCursor:GetCurrentNode()==self then journal('runeFocusObserved',self.nodeID) end
+							end)
+							button:HookScript('OnClick',function(self)
+								journal('runeClickObserved',self.nodeID)
+							end)
+							hooked[button]=true
+						end
+						-- Candidate order comes from the native tree below.
+					end
+				end
+			end
+			if tree.GetButtonsInDefaultOrder and tree.talentButtonCollection then
+				for _,candidate in ipairs(tree:GetButtonsInDefaultOrder()) do
+					if not candidate:IsForbidden() and candidate:IsVisible() then
+						local expanded=candidate.SelectionFrame
+						if expanded and expanded:IsVisible() then
+							for _,option in ipairs(expanded.selectionFrameArray or {}) do
+								if not option:IsForbidden() and option:IsVisible() and (not option.IsEnabled or option:IsEnabled()) then first=option;break end
+							end
+						elseif candidate:IsVisibleAndSelectable() then first=candidate end
+						if first then break end
+					end
+				end
+			end
+			local cursor=ConsolePortCursor
+			if cursor and not InCombatLockdown() then
+				if not belongs(cursor:GetCurrentNode()) then cursor:SetCurrentNode(first or overlay.CloseButton,true) end
+				journal(belongs(cursor:GetCurrentNode()) and 'focusObserved' or 'focusUnverified')
+			end
+		end
+		local queued
+		local function queueFocus()
+			if queued or not page:IsVisible() then return end
+			queued=true
+			RunNextFrame(function() queued=nil;focus() end)
+		end
+		page:HookScript('OnShow',function()
+			prior=ConsolePortCursor and ConsolePortCursor:GetCurrentNode()
+			queueFocus()
+		end)
+		EventRegistry:RegisterCallback('TalentFrameBase.ButtonsUpdated',function(id)
+			if not page:IsVisible() then return end
+			local _,overlay=info()
+			local tree=overlay and overlay.RunesOfPowerFrame
+			if tree and tree:GetTalentTreeID()==id then queueFocus() end
+		end)
+		page:HookScript('OnHide',function() RunNextFrame(function()
+			if not page:IsShown() then
+				local restore=prior;prior=nil
+				local cursor=ConsolePortCursor
+				local current=cursor and cursor:GetCurrentNode()
+				if cursor and restore and not restore:IsForbidden() and restore:IsVisible() and not belongs(restore)
+					and (not current or belongs(current)) and not InCombatLockdown() then
+					cursor:SetCurrentNodeIfActive(restore,true)
+					journal(cursor:GetCurrentNode()==restore and 'focusRestored' or 'restoreUnverified')
+				elseif current and belongs(current) and cursor:IsShown() and not InCombatLockdown() then
+					cursor:Refresh()
+				end
+				if pending then journal('runeOutcomeUnverified',pending.id);pending=nil end
+				journal('closedObserved')
+				if ConsolePortCursor then journal(belongs(ConsolePortCursor.cancelTarget) and 'hiddenCancelTargetRetained' or 'cancelTargetReleased') end
+				journal(ConsolePortCursor and belongs(ConsolePortCursor:GetCurrentNode()) and 'hiddenFocusRetained' or 'focusReleased')
+			end
+		end) end)
+		local available
+		local function changed()
+			local enabled=not not info()
+			if enabled~=available then
+				available=enabled
+				journal(enabled and 'entryEligible' or 'entryUnavailable')
+				Secure:QueueRefresh()
+			end
+		end
+		EventRegistry:RegisterCallback('ExpansionLandingPage.OverlayChanged',changed)
+		changed()
+		if page:IsShown() then RunNextFrame(focus) end
+	end)
+end

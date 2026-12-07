@@ -118,7 +118,29 @@ local function ShowDataContainer()
 end
 
 ---------------------------------------------------------------
+local comm=CPAPI.Communication
+local function editPhrases(kind,title)
+	CPAPI.Popup('ConsolePortCommunicationPhrases',{
+		text=title..' — enter up to eight phrases in order, separated by semicolons. Clear to restore defaults.',
+		hasEditBox=1,maxLetters=814,button1=SAVE,button2=CANCEL,
+		OnShow=function(popup)
+			local box=popup.editBox or popup:GetEditBox()
+			box:SetText(table.concat(comm.List(kind),'; '));box:SetCursorPosition(0)
+		end,
+		OnAccept=function(popup)
+			local box=popup.editBox or popup:GetEditBox()
+			if not comm.SetList(kind,box:GetText()) then CPAPI.Log('Use up to eight plain phrases of 100 bytes each.') end
+		end,
+	})
+end
 local ConfigButtons = {
+	{atlas='common-icon-undo',text='Edit favorite phrases',callback=function() editPhrases('favorites','Favorites') end};
+	{atlas='common-icon-undo',text='Edit dungeon and raid phrases',callback=function() editPhrases('group','Dungeon and raid') end};
+	{atlas='common-icon-undo',text='Edit PvP phrases',callback=function() editPhrases('pvp','PvP') end};
+	{atlas='common-icon-undo',text='Edit social phrases',callback=function() editPhrases('social','Social') end};
+	{atlas='common-icon-redx',text='Reset learned words, phrases and recent messages',callback=function()
+		CPAPI.Popup('ConsolePortCommunicationReset',{text='Clear learned words, phrases and recent messages?',button1=YES,button2=CANCEL,OnAccept=comm.Reset})
+	end};
 ---------------------------------------------------------------
 	{
 		text     = EDIT;

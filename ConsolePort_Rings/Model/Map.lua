@@ -78,6 +78,41 @@ for command, kit in pairs(CPAPI.PingTextureKits) do
 	pingTextures[command] = pingTexture(kit)
 end
 local function GetCustomAction(data)
+	if data.outfit and env.Wardrobe then
+		local label=(data.active and '|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t ' or '')..data.name
+		return {text=label,tooltip=label,texture=data.icon,func=function(button,context)
+			if context=='focus' then
+				GameTooltip_SetDefaultAnchor(GameTooltip,button)
+				GameTooltip:SetText(label)
+				GameTooltip:Show()
+			end
+		end},{type=env.Attributes.Function,func='outfit'}
+	end
+	if data.omniumFolio then
+		local info=env.GetFolioInfo and env.GetFolioInfo()
+		if not info then return end
+		return {text=info.title,tooltip=info.description or info.title,
+			texture=function(icon) icon:SetAtlas(info.normalAtlas,false) end,
+			func=function(button,context)
+				if context=='folio' then env.OpenFolio()
+				elseif context=='focus' then
+					GameTooltip_SetDefaultAnchor(GameTooltip,button)
+					GameTooltip:SetText(info.title)
+					if info.description then GameTooltip:AddLine(info.description,1,1,1,true) end
+					GameTooltip:Show()
+				end
+			end},
+			{type=env.Attributes.Function,func='folio'}
+	end
+	if data.communication then
+		local comm=CPAPI.Communication
+		local source,kind,index,channel=data.phraseSource,data.communicationContext,data.communication,data.destination
+		local phrase=comm.List(source)[index]
+		local label=channel..' — '..(phrase or '')
+		return {text=label,tooltip=label,texture=comm.PhraseIcon(phrase),func=function(_,context)
+			if context=='communication' then comm.SendSelection(kind,channel,source,index,phrase) end
+		end},{type=env.Attributes.Function,func='communication'}
+	end
 	if data.emote then
 		local token=data.emote
 		local label=token:sub(1,1)..token:sub(2):lower()
@@ -193,6 +228,21 @@ local function GetCustomAction(data)
 	end
 	if data.ring then
 		local _, _, name, texture = env:GetDescriptionFromRingLink(data.link)
+		if data.ring=='~ContextEmotes' then name,texture='Emote Ring','Interface\\Icons\\INV_ValentinesCard01' end
+		if data.ring=='~Communication' then name='Communication' end
+		if data.ring=='~Toys' then name,texture='Toy Ring',C_Item.GetItemIconByID(44606) or [[Interface\Icons\INV_Misc_EngGizmos_19]] end
+		if data.ring=='~Wardrobe' or data.page then
+			name=data.page and ((data.pageStep==-1 and 'Previous page ' or 'Next page ')..data.page..' / '..#(data.ring:match('^~toys') and env.Toys or env.Wardrobe).pages) or 'Wardrobe Ring'
+			texture=data.page and (data.pageStep==-1 and [[Interface\Buttons\UI-SpellbookIcon-PrevPage-Up]]
+				or [[Interface\Buttons\UI-SpellbookIcon-NextPage-Up]]) or function(icon)
+				if not C_Texture or not C_Texture.GetAtlasInfo or C_Texture.GetAtlasInfo('transmog-icon-ui') then
+					icon:SetAtlas('transmog-icon-ui',false)
+					if icon:GetAtlas()=='transmog-icon-ui' then return end
+				end
+				local first=env.Wardrobe.pages[1] and env.Wardrobe.pages[1][1]
+				icon:SetTexture(first and first.icon or [[Interface\Icons\INV_Chest_Cloth_04]])
+			end
+		end
 		local secureEnvData = {
 			type = env.Attributes.NestedRing;
 			ring = tostring(data.ring);
@@ -261,6 +311,7 @@ env.KindAndActionMap = {
 	spell        = function(data) return GetUsableSpellID(data) end;
 	action       = function(data) return data.action end;
 	item         = function(data)
+		if data.collectionToy then return data.item,{type='toy',toy=data.collectionToy} end
 		if data.travelToy then return data.item, {type = 'toy', toy = data.travelToy} end
 		return data.item
 	end;

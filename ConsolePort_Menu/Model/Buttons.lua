@@ -25,6 +25,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ ConsolePort ]] do _{
+	menuKey = 'consoleport';
 ---------------------------------------------------------------
 	img   = CPAPI.GetAsset([[Textures\Logo\CP]]);
 	hint  = 'ConsolePort VR';
@@ -42,6 +43,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Character ]] do _{
+	menuKey = 'character';
 ---------------------------------------------------------------
 	text  = CHARACTER_BUTTON;
 	ref   = (IsRetailVersion or CPAPI.IsCamelotVersion) and CharacterMicroButton;
@@ -76,6 +78,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Inventory ]] do _{
+	menuKey = 'inventory';
 ---------------------------------------------------------------
 	text  = INVENTORY_TOOLTIP;
 	img   = ICON(IsRetailVersion and 'INV_Misc_Bag_29' or 'INV_Misc_Bag_08');
@@ -102,6 +105,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Spec & Talents ]] do _{
+	menuKey = 'spectalents';
 ---------------------------------------------------------------
 	text  = PLAYERSPELLS_BUTTON or TALENTS_BUTTON;
 	ref   = PlayerSpellsMicroButton or TalentMicroButton;
@@ -131,6 +135,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Professions ]] if ProfessionMicroButton then _{
+	menuKey = 'professions';
 ---------------------------------------------------------------
 	text = TRADE_SKILLS;
 	img   = ICON('INV_Misc_Wrench_01');
@@ -139,6 +144,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Spellbook ]] if SpellbookMicroButton then _{
+	menuKey = 'spellbook';
 ---------------------------------------------------------------
 	text  = SPELLBOOK_BUTTON;
 	img   = [[Interface\Spellbook\Spellbook-Icon]];
@@ -147,6 +153,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Collections ]] if (not CPAPI.IsClassicEraVersion and not CPAPI.IsAnniVersion and CollectionsMicroButton) then _{
+	menuKey = 'collections';
 ---------------------------------------------------------------
 	text  = COLLECTIONS;
 	img   = ICON('inv_misc_enggizmos_19');
@@ -170,6 +177,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Keyring ]] if (CPAPI.IsClassicEraVersion or CPAPI.IsAnniVersion or CPAPI.IsWrathVersion) and KeyRingButton then _{
+	menuKey = 'keyring';
 ---------------------------------------------------------------
 	text  = KEYRING;
 	img   = [[Interface\ContainerFrame\KeyRing-Bag-Icon]];
@@ -178,6 +186,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Quest Log ]] do _{
+	menuKey = 'questlog';
 ---------------------------------------------------------------
 	text  = IsRetailVersion and ('%s / %s'):format(WORLD_MAP, QUEST_LOG) or QUEST_LOG;
 	img   = IsRetailVersion and ICON('INV_Misc_Map02') or [[Interface\QUESTFRAME\UI-QuestLog-BookIcon]];
@@ -186,6 +195,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ World Map ]] if MiniMapWorldMapButton or WorldMapMicroButton then _{
+	menuKey = 'worldmap';
 ---------------------------------------------------------------
 	text  = WORLD_MAP;
 	img   = [[Interface\WorldMap\WorldMap-Icon]];
@@ -194,6 +204,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Legacy ]] if CPAPI.IsCamelotVersion and LegacyMicroButton then _{
+	menuKey = 'legacy';
 ---------------------------------------------------------------
 	text  = LEGACY_BUTTON;
 	atlas = 'Legacy-up-c60';
@@ -202,6 +213,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Guide ]] if (not CPAPI.IsClassicEraVersion and not CPAPI.IsAnniVersion and not CPAPI.IsCamelotVersion and EJMicroButton) then _{
+	menuKey = 'guide';
 ---------------------------------------------------------------
 	text  = ADVENTURE_JOURNAL;
 	img   = [[Interface\ENCOUNTERJOURNAL\UI-EJ-PortraitIcon]];
@@ -211,6 +223,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Finder ]] do _{
+	menuKey = 'finder';
 ---------------------------------------------------------------
 	text  = DUNGEONS_BUTTON;
 	img   = [[Interface\LFGFRAME\UI-LFG-PORTRAIT]];
@@ -228,6 +241,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ PvP ]] if IsClassicGameVersion and not CPAPI.IsAnniVersion and (PVPFrame or PVPParentFrame) then _{
+	menuKey = 'pvp';
 ---------------------------------------------------------------
 	text  = PLAYER_V_PLAYER;
 	img   = ICON(('Achievement_PVP_%1$s_%1$s'):format(UnitFactionGroup('player'):sub(1,1)));
@@ -236,6 +250,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Achievements ]]  if (not CPAPI.IsClassicEraVersion and not CPAPI.IsAnniVersion and AchievementMicroButton) then _{
+	menuKey = 'achievements';
 ---------------------------------------------------------------
 	text  = ACHIEVEMENTS;
 	img   = ICON('ACHIEVEMENT_WIN_WINTERGRASP');
@@ -244,6 +259,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Calendar ]] if GameTimeFrame and GameTimeFrame:IsObjectType('Button') then _{
+	menuKey = 'calendar';
 ---------------------------------------------------------------
 	text  = EVENTS_LABEL;
 	img   = [[Interface\Calendar\MeetingIcon]];
@@ -252,6 +268,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 
 ---------------------------------------------------------------
 --[[ Housing Dashboard ]] if HousingMicroButton and HousingFramesUtil then _{
+	menuKey = 'housingdashboard';
 ---------------------------------------------------------------
 	text  = BINDING_NAME_TOGGLEHOUSINGDASHBOARD;
 	atlas = 'housing-dashboard-homestone-icon';
@@ -294,9 +311,11 @@ local function openSeats()
 	end)
 end
 _{
+	menuKey = 'scenarios';
 ---------------------------------------------------------------
 	states = {
 		{
+			menuKey   = 'taxi_cancel';
 			text      = TAXI_CANCEL;
 			subtitle  = TAXI_CANCEL_DESCRIPTION;
 			predicate = GenerateFlatClosure(UnitOnTaxi, 'player');
@@ -304,6 +323,7 @@ _{
 			image     = [[Interface\Vehicles\UI-Vehicles-Button-Exit-Up]];
 		};
 		{
+			menuKey   = 'vehicle_seats';
 			text      = 'Vehicle seats';
 			predicate = function()
 				local seats = passengerSeats()
@@ -320,36 +340,42 @@ _{
 			image     = ICON('Ability_Vehicle_LoadSelfCatapult');
 		};
 		{
+			menuKey   = 'binding_name_vehicleexit';
 			text      = BINDING_NAME_VEHICLEEXIT;
 			predicate = CanExitVehicle;
 			command   = VehicleExit;
 			image     = [[Interface\Vehicles\UI-Vehicles-Button-Exit-Up]];
 		};
 		{
+			menuKey   = 'teleport_out_of_dungeon';
 			text      = TELEPORT_OUT_OF_DUNGEON;
 			predicate = function() return IsInLFGDungeon() and not IsLFGComplete() end;
 			command   = GenerateFlatClosure(LFGTeleport, true);
 			image     = ICON('Spell_Shadow_Teleport');
 		};
 		{
+			menuKey   = 'teleport_to_dungeon';
 			text      = TELEPORT_TO_DUNGEON;
 			predicate = function() return IsPartyLFG() and not IsLFGComplete() end;
 			command   = GenerateFlatClosure(LFGTeleport, false);
 			image     = ICON('Spell_Shadow_Teleport');
 		};
 		{
+			menuKey   = 'party_leave';
 			text      = PARTY_LEAVE;
 			predicate = IsInGroup;
 			command   = CPAPI.LeaveParty;
 			image     = ICON('Spell_Shadow_Teleport');
 		};
 		{
+			menuKey   = 'binding_name_housing_toggleeditor';
 			text      = BINDING_NAME_HOUSING_TOGGLEEDITOR;
 			predicate = C_Housing and C_Housing.IsInsidePlot or nop;
 			command   = HousingFramesUtil and HousingFramesUtil.ToggleHouseEditor or nop;
 			atlas     = 'decor-controls-decoratemode-pressed';
 		};
 		{
+			menuKey   = 'reloadui';
 			text      = RELOADUI;
 			predicate = CPAPI.Static(true);
 			command   = ReloadUI;
@@ -367,8 +393,11 @@ _{
 			'VEHICLE_UPDATE';
 		})
 		self.click = function()
+			local recalled=self.recalledScenario
+			self.recalledScenario=nil
 			for _, state in ipairs(self.states) do
 				if state.predicate() then
+					if recalled and recalled~=state.menuKey then CPAPI.JournalAdventure('menuRing','scenarioChanged');return end
 					if state == self.displayedState then return state.command() end
 					self:OnEvent()
 					return
@@ -396,6 +425,7 @@ _{
 
 ---------------------------------------------------------------
 --[[ Friends ]] do _{
+	menuKey = 'friends';
 ---------------------------------------------------------------
 	text  = FRIENDS_LIST;
 	img   = [[Interface\FriendsFrame\Battlenet-Portrait]];
@@ -424,6 +454,7 @@ _{
 
 ---------------------------------------------------------------
 --[[ Guild ]] do _{
+	menuKey = 'guild';
 ---------------------------------------------------------------
 	text  = IsRetailVersion and GUILD_AND_COMMUNITIES or GUILD;
 	img   = ICON('Achievement_GuildPerk_EverybodysFriend');
@@ -464,6 +495,7 @@ _{
 
 ---------------------------------------------------------------
 --[[ Raid ]] do _{
+	menuKey = 'raid';
 ---------------------------------------------------------------
 	text  = RAID;
 	img   = [[Interface\LFGFRAME\UI-LFR-PORTRAIT]];
@@ -472,6 +504,7 @@ _{
 
 ---------------------------------------------------------------
 --[[ Player Options ]] do _{
+	menuKey = 'playeroptions';
 ---------------------------------------------------------------
 	text  = PLAYER_OPTIONS_LABEL;
 	ref   = env.db.UnitMenuSecure;
@@ -499,12 +532,9 @@ _{
 	end;
 } end;
 
-if ConsolePortContextEmotes then
-	_{text='Contextual Emote Ring'; img=ICON('INV_ValentinesCard01'); ref=ConsolePortContextEmotes;}
-end
-
 if ConsolePortImmersiveScreenshot then
 	_{
+		menuKey = 'screenshot';
 		text = 'Immersive Screenshot Mode';
 		img = ICON('INV_Misc_Spyglass_03');
 		click = function()

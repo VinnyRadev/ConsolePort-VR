@@ -86,10 +86,6 @@ function Panel:SetEmbedded(embed)
 	config.Tabs:SetAttribute('nodeignore', not embed)
 	config.CloseButton:SetEnabled(not embed)
 	config.Display.BorderArt:SetShown(not embed)
-	local list=config.Display.TutorialScroll
-	list:ClearAllPoints()
-	list:SetPoint('TOPLEFT',20,-16)
-	list:SetPoint('BOTTOMLEFT',20,16)
 	config.Display.Details.IconSelector:SetCustomStride(embed and 13 or nil)
 	config.Display.Details.IconSelector.left = embed and 18 or nil;
 	config.Display.Details.IconSelector:Init()

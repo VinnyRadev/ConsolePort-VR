@@ -62,6 +62,13 @@ Selector:Run([[
 ]])
 
 Selector.PrivateEnv = {
+	InjectStickyIndex = CPAPI.RadialStickySelection;
+	GetStickyIndex = [[ return menuSticky ]];
+	SaveStickyIndex = [[
+		local index = ...
+		menuSticky = index
+		self:CallMethod('RememberMenuIndex', index)
+	]];
 	-- Trigger
 	OnGameMenuShow = [[
 		isMenuOpen = true;
@@ -108,7 +115,7 @@ Selector.PrivateEnv = {
 		self:Show()
 		self:CallMethod('UpdatePieSlices', true, self:GetAttribute('numbuttons'))
 		self:CallMethod('UpdateButtons')
-		self:CallMethod('AddHint', ACCEPT, %q)
+		self:CallMethod('ShowOpeningSelection', menuSticky, %q)
 	]]):format(CLOSE);
 	ClearAndHide = [[
 		local clearInstantly = ...;
@@ -132,8 +139,12 @@ Selector.PrivateEnv = {
 		if not self:IsVisible() or not self:GetAttribute('enabled') then return end
 		self::UpdateSize()
 		local index = self::GetIndex(PRIMARY_STICK) or self::GetIndex(SECONDARY_STICK);
+		local aimed = index
+		if button == 'LeftButton' then index = self::InjectStickyIndex(index)
+		elseif index then self::SaveStickyIndex(index) end
 		local item = index and BUTTONS[index];
 		if item then
+			self:CallMethod('ObserveMenuDispatch',index,not aimed)
 			item:SetAttribute(type, item:GetAttribute('command'))
 			if ( button == PLURAL ) then
 				return;
@@ -205,6 +216,13 @@ function Selector:OnDataLoaded(...)
 	for i, data in ipairs(env.Buttons) do
 		self:AddButton(i, data, numButtons)
 	end
+	for i,data in ipairs(env.Buttons) do
+		if data.menuKey and type(ConsolePortMenuSelection)=='string' and data.menuKey==ConsolePortMenuSelection:match('^[^/]+') then
+			self.menuIndex=i
+			self:Run('menuSticky = %d',i)
+			break
+		end
+	end
 	return CPAPI.BurnAfterReading;
 end
 
@@ -255,6 +273,7 @@ function Selector:OnControlsChanged()
 		for _, key in pairs(self.buttons) do self:RemoveHint(key) end
 	end
 	self.buttons = buttons;
+	self.crossAlias=not db('gameMenuCustomSet') and buttons.Accept~='PAD1' and buttons.Plural~='PAD1' and buttons.Switch~='PAD1' and buttons.Return~='PAD1'
 
 	self:SetSticks({ primary, secondary })
 
@@ -264,6 +283,7 @@ function Selector:OnControlsChanged()
 		COMMANDS[PLURAL] = PLURAL;
 	]], buttons.Switch, buttons.Accept, buttons.Plural, primary, secondary)
 
+	if self.crossAlias then self:Run([[ COMMANDS.PAD1 = 'LeftButton' ]]) end
 	for modifier in db:For('Gamepad/Index/Modifier/Active') do
 		self:Run([[
 			local binding, modifier = %q, %q;
@@ -304,8 +324,16 @@ if CPAPI.IsRetailVersion then
 	ConsolePortMenuInventoryButton:HookScript('PreClick', function() inventoryBinding.proxyClick = true end)
 	ConsolePortMenuInventoryButton:HookScript('PostClick', function() inventoryBinding.proxyClick = false end)
 	hooksecurefunc('ToggleAllBags', function()
+		-- Observed call path only. A toggle may close the bags.
+		CPAPI.JournalAdventure('bagToggle',inventoryBinding.proxyClick and 'menuProxy' or
+			inventoryBinding.bound and Selector:IsShown() and 'menuBindingActive' or 'otherToggle')
 		if inventoryBinding.bound and Selector:IsShown() and not InCombatLockdown()
 			and not inventoryBinding.proxyClick then
+			local chosen=Selector:GetFocusWidget()
+			if chosen and chosen.nativeInventory then
+				Selector:Run('self::SaveStickyIndex(%d)',chosen:GetID())
+				CPAPI.JournalAdventure('menuRing','nativeBagToggleObserved',chosen.menuKey)
+			end
 			Selector:Run([[ self::ClearAndHide(false) ]])
 		end
 	end)
@@ -319,19 +347,58 @@ function Selector:UpdateInventoryBinding(selected, force)
 	inventoryBinding.bound = bind
 	if bind then
 		SetOverrideBinding(inventoryBinding, true, bind, 'OPENALLBAGS')
+		if self.crossAlias then SetOverrideBinding(inventoryBinding,true,'PAD1','OPENALLBAGS') end
 		for modifier in db:For('Gamepad/Index/Modifier/Active') do
-			if modifier ~= '' then SetOverrideBinding(inventoryBinding, true, modifier..bind, 'OPENALLBAGS') end
+			if modifier ~= '' then
+				SetOverrideBinding(inventoryBinding,true,modifier..bind,'OPENALLBAGS')
+				if self.crossAlias then SetOverrideBinding(inventoryBinding,true,modifier..'PAD1','OPENALLBAGS') end
+			end
 		end
 	end
 end
 
+function Selector:RememberMenuIndex(index)
+	local data=env.Buttons[index]
+	if not data or not data.menuKey then return end
+	self.menuIndex=index
+	local button=self:GetObjectByIndex(index)
+	local variant=button and button.states and (button.displayedState and button.displayedState.menuKey or 'unknown')
+	ConsolePortMenuSelection=data.menuKey..(variant and '/'..variant or '')
+end
+
+function Selector:ShowOpeningSelection(index,close)
+	local selected=self:SetFocusByIndex(index,index)
+	self:UpdateInventoryBinding(selected)
+	self:AddHint(self.buttons.Accept,selected and selected:GetHint() or close)
+	if selected then CPAPI.JournalAdventure('menuRing',self:GetFocusWidget()==selected and 'focusRestored' or 'focusUnverified',selected.menuKey) end
+end
+
+local panels={character='CharacterFrame',spectalents='PlayerSpellsFrame',collections='CollectionsJournal',achievements='AchievementFrame',finder='PVEFrame',calendar='CalendarFrame',worldmap='WorldMapFrame'}
+function Selector:ObserveMenuDispatch(index,remembered)
+	local key=env.Buttons[index].menuKey
+	local widget=self:GetObjectByIndex(index)
+	if widget and widget.states then
+		widget.recalledScenario=remembered and (ConsolePortMenuSelection or ''):match('/(.+)$') or nil
+	end
+	CPAPI.JournalAdventure('menuRing',remembered and 'rememberedDispatch' or 'aimedDispatch',key)
+	local panel=panels[key]
+	if not panel then return end
+	local before=_G[panel] and _G[panel]:IsShown() or false
+	RunNextFrame(function()
+		local after=_G[panel] and _G[panel]:IsShown() or false
+		CPAPI.JournalAdventure('menuRing',after~=before and 'panelVisibilityChanged' or 'outcomeUnverified',key)
+	end)
+end
+
 function Selector:OnInput(x, y, len)
-	local selected = self:SetFocusByIndex(self:GetIndexForPos(x, y, len, self:GetNumActive()))
+	local aimed=self:GetIndexForPos(x, y, len, self:GetNumActive())
+	local index=aimed or self.menuIndex
+	local selected=self:SetFocusByIndex(index,index)
 	self:UpdateInventoryBinding(selected)
 	self:ReflectStickPosition(self.axisInversion * x, self.axisInversion * y, len, len > self:GetValidThreshold())
 	if not self.showHints then return end;
 	if ( len < self:GetValidThreshold() ) then
-		self:AddHint(self.buttons.Accept, CLOSE)
+		self:AddHint(self.buttons.Accept, selected and selected:GetHint() or CLOSE)
 		self:RemoveHint(self.buttons.Plural)
 	else
 		self:AddHint(self.buttons.Plural, USE)

@@ -52,9 +52,7 @@ send:SetScript('OnClick', function(_, mouseButton, down)
 		if mouseButton ~= 'MiddleButton' or not Keyboard:Stroke(db('keyboardEnterButton')) then armed = edit end
 	elseif armed == edit then
 		armed = nil
-		local text = Keyboard.cachedFocusText
 		edit:OnEnterPressed()
-		if text then env.DictHandler:Update(env.Dictionary, text) end
 	end
 end)
 hooksecurefunc(Keyboard, 'OnFocusChanged', function() armed = nil; refresh() end)

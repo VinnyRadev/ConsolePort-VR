@@ -116,19 +116,38 @@ end
 
 function Auto:ToggleExtraActionButton(enabled)
 	if not CPAPI.IsModernVersion then return end
-
-	if enabled and CPAPI.IsRetailVersion then
-		if not self:SearchActionByAttribute(DEFAULT_SET, 'action', EXTRA_ACTION_ID) then
-			self:AssignAction(SecureHandlerMap.action(EXTRA_ACTION_ID), 1)
+	local set=self.Data and self.Data[DEFAULT_SET]
+	if not set then return end
+	local slot=ExtraActionButton1 and ExtraActionButton1.action or EXTRA_ACTION_ID
+	local hasAction=C_ActionBar and C_ActionBar.HasAction or HasAction
+	local active=enabled and CPAPI.IsRetailVersion and HasExtraActionBar and HasExtraActionBar()
+		and hasAction and hasAction(slot)
+	local kept,changed
+	local meta=set[0]
+	local sticky=meta and set[meta.sticky]
+	for i=#set,1,-1 do
+		local e=set[i]
+		-- The extra-action generator is the sole producer of automatic raw action slots.
+		if e.type=='action' and e.autoassigned then
+			if active and e.action==slot and not kept then kept=true
+			else self:RemoveSavedVar(DEFAULT_SET,i);changed=true end
 		end
-		self.hasExtraActionButton = true;
-	else
-		local index, set = self:SearchActionByAttribute(DEFAULT_SET, 'action', EXTRA_ACTION_ID)
-		if index and IsActionAutoAssigned(set[index]) then
-			self:RemoveAction(DEFAULT_SET, index)
-		end
-		self.hasExtraActionButton = false;
 	end
+	if active and not self:SearchActionByAttribute(DEFAULT_SET,'action',slot) then
+		local entry=SecureHandlerMap.action(slot)
+		entry.autoassigned=true
+		self:AddSavedVar(DEFAULT_SET,1,entry);changed=true
+	end
+	if changed then
+		if sticky then
+			meta.sticky=nil
+			for i,e in ipairs(set) do if e==sticky then meta.sticky=i;break end end
+		end
+		self:RefreshAll()
+		local index=self:SearchActionByAttribute(DEFAULT_SET,'action',slot)
+		CPAPI.JournalAdventure('utility','extraSlotReconciled',index and slot or 'absent')
+	end
+	self.hasExtraActionButton=not not active
 end
 
 function Auto:ToggleZoneAbilities()

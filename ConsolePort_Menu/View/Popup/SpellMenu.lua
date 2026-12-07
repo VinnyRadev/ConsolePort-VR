@@ -10,7 +10,9 @@ local SPELL_MENU_SIZE = 440;
 ---------------------------------------------------------------
 
 function SpellMenu:SetSpell(spellID)
+	CPAPI.JournalAdventure('spellMenu','openAttempt',spellID)
 	if InCombatLockdown() or type(spellID) ~= 'number' or spellID <= 0 or not self:SetDisplaySpell(spellID) then
+		CPAPI.JournalAdventure('spellMenu','openUnavailable',spellID)
 		return self:Hide()
 	end
 	self:SetWidth(SPELL_MENU_SIZE)
