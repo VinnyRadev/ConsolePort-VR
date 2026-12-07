@@ -7,7 +7,7 @@ local RenderSettings, Button, Divider;
 function Panel:OnLoad()
 	CPAPI.Start(self)
 	self:Reindex()
-	self:SetActiveCategory(GENERAL, self.index[ACTIONBARS_LABEL][GENERAL])
+	self:SetActiveCategory('Button Appearance', self.index[ACTIONBARS_LABEL]['Button Appearance'])
 end
 
 function Panel:OnDefaults()
@@ -35,13 +35,7 @@ end
 
 function Panel:OpenDesigner()
 	ConsolePortConfig:Hide()
-	env:TriggerEvent('OnConfigToggle')
-
-	C_Timer.After(0.1, function()
-		-- HACK: Switch to layout tab, but we have to wait
-		-- for the config to clear dirty state.
-		env.Config.SettingsContainer.Tabs:SelectAtIndex(2)
-	end)
+	env:TriggerEvent('OnConfigToggle', true)
 end
 
 ConsolePort:RegisterConfigCallback(function(self, configEnv)
@@ -61,10 +55,7 @@ ConsolePort:RegisterConfigCallback(function(self, configEnv)
 		foreach(self.Variables, function(var, data)
 			local head = data.head or MISCELLANEOUS;
 			local main = data.main or SETTINGS;
-			if var:match('^LAB.*Font') or var:match('^LAB.*Offset') or var:match('^LAB.*Anchor') or var:match('^LAB.*Justify') then
-				head=ADVANCED_LABEL
-			end
-			if data.hide then
+			if data.hide or var == 'LABcountFontSize' or var == 'groupHotkeySize' or var == 'LABhotkeyFontSize' then
 				return;
 			end
 			AddSetting(main, head, {
@@ -86,7 +77,7 @@ ConsolePort:RegisterConfigCallback(function(self, configEnv)
 	));
 
 	Settings:AddMutator(function(_, _, interface)
-		interface[ACTIONBARS_LABEL][GENERAL].sort = 1;
+		interface[ACTIONBARS_LABEL]['Button Appearance'].sort = 1;
 		local mappings = interface[ACTIONBARS_LABEL][KEY_BINDINGS_MAC];
 		if mappings then mappings.sort = 2 end
 	end)

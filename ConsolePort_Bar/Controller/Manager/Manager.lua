@@ -321,14 +321,46 @@ end
 -- Frontend
 ---------------------------------------------------------------
 
+local opacityTimer,opacityGoal
+local function observeOpacity(owner,goal,delay)
+	if not env('dynamicBarHUD') then
+		if opacityTimer then opacityTimer:Cancel();opacityTimer=nil end
+		return
+	end
+	if opacityGoal==goal and opacityTimer then return end
+	if opacityTimer then opacityTimer:Cancel() end
+	opacityGoal=goal
+	local function sample()
+		opacityTimer=nil
+		if not owner:IsVisible() then return end
+		if db.Alpha.Goal and db.Alpha.Goal(owner)==goal then
+			if not owner.opacityFollowup then owner.opacityFollowup=true;opacityTimer=C_Timer.NewTimer(.15,sample);return end
+		end
+		owner.opacityFollowup=nil
+		local actual=owner:GetAlpha()
+		if issecretvalue and issecretvalue(actual) then return end
+		CPAPI.JournalAdventure('hud','observedAlpha',actual)
+		if math.abs(actual-goal)>.02 then
+			local row=CPAPI.JournalFinding('hud','OPACITY_MISMATCH',goal,actual,'suspected anomaly','Manager opacity','warning')
+			if type(row)=='table' then
+				row.fade={activeGoal=db.Alpha.Goal and db.Alpha.Goal(owner),requested=goal,delay=delay,
+					idle=not not owner.hudDimmed,dialogue=not not owner.adventureDialogue,hints=not not owner.hintsHaveFocus}
+			end
+		end
+	end
+	owner.opacityFollowup=nil
+	opacityTimer=C_Timer.NewTimer(delay+.05,sample)
+end
 function Manager:FadeIn(alpha, time)
-	local idle = self.hudDimmed
+	local idle = self.hudDimmed or self.adventureDialogue and env('dynamicBarHUD') and not InCombatLockdown()
 	local idleAlpha = (tonumber(env('dynamicBarIdlePercent')) or 40) / 100
 	db.Alpha.FadeIn(self, time or .25, alpha or 0, idle and idleAlpha or 1)
+	observeOpacity(self,idle and idleAlpha or 1,time or .25)
 end
 
 function Manager:FadeOut(alpha, time)
 	db.Alpha.FadeOut(self, time or 1, alpha or 1, 0)
+	observeOpacity(self,0,time or 1)
 end
 
 function Manager:OnHintsFocus()
@@ -379,6 +411,8 @@ local function hasInteraction()
 	return (issecretvalue and issecretvalue(unit)) or unit
 end
 local function mayDim()
+	local speed=GetUnitSpeed and GetUnitSpeed('player')
+	if not (issecretvalue and issecretvalue(speed)) and speed and speed>0 then return false end
 	if hasInteraction() or inFlight or interacting or gossip or quest or (GameMenuFrame and GameMenuFrame:IsShown()) or not inWorld or not env('dynamicBarHUD') or (CPAPI and CPAPI.IsCamelotVersion and not (CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.dynamicBarHUD)) or InCombatLockdown() then return false end
 	if CPAPI and (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and
 		((UnitInVehicle and CPAPI.Gameplay.vehicle()) or (HasVehicleActionBar and HasVehicleActionBar())
@@ -656,17 +690,51 @@ local function placeNotice()
 	end
 end
 
-local questActivity = {QUEST_ACCEPTED=true, QUEST_WATCH_UPDATE=true, QUEST_TURNED_IN=true,
+local questActivity = {PLAYER_FLAGS_CHANGED=true,PLAYER_STARTED_MOVING=true,PLAYER_STOPPED_MOVING=true,CONTROLLER_ACTIVITY=true,QUEST_ACCEPTED=true, QUEST_WATCH_UPDATE=true, QUEST_TURNED_IN=true,
 	QUEST_AUTOCOMPLETE=true, QUEST_WATCH_LIST_CHANGED=true, MAP_VISIBILITY=true, TRACKER_FOCUS=true,
 	ENCOUNTER_START=true, ENCOUNTER_END=true, SCENARIO_UPDATE=true}
+local waypointOwnsAlpha,waypointActive
+local function waypointPresentation()
+	if not (CPAPI and CPAPI.IsRetailVersion and SuperTrackedFrame and C_SuperTrack and Enum and Enum.SuperTrackingType) then return end
+	local frame=SuperTrackedFrame
+	local enabled=Manager.hudDimmed and env('dynamicBarHUD')
+		and C_SuperTrack.GetHighestPrioritySuperTrackingType()==Enum.SuperTrackingType.UserWaypoint
+	waypointActive=enabled
+	if enabled and not waypointOwnsAlpha and not frame:IsIgnoringParentAlpha() then
+		frame:SetIgnoreParentAlpha(true);waypointOwnsAlpha=true
+	elseif not enabled and waypointOwnsAlpha then
+		frame:SetIgnoreParentAlpha(false);waypointOwnsAlpha=nil
+	end
+end
+if CPAPI and CPAPI.IsRetailVersion and EventUtil and EventUtil.ContinueOnAddOnLoaded then
+	EventUtil.ContinueOnAddOnLoaded('Blizzard_QuestNavigation',function()
+		local frame=SuperTrackedFrame
+		if not frame or not frame.UpdateAlpha then return end
+		frame:HookScript('OnEvent',function(_,event)
+			if event=='SUPER_TRACKING_CHANGED' or event=='NAVIGATION_FRAME_CREATED' or event=='NAVIGATION_FRAME_DESTROYED' then waypointPresentation() end
+		end)
+		hooksecurefunc(frame,'UpdateAlpha',function(self)
+			if not waypointActive or not self.navFrame or self.transparentUntil or self:IsMouseOver() then return end
+			if self:GetAlpha()~=1 and C_Navigation.HasValidScreenPosition() and (self:GetTargetAlphaBaseValue() or 0)>0 then self:SetAlpha(1) end
+		end)
+		waypointPresentation()
+	end)
+end
 local function refreshOpacity(urgent)
+	waypointPresentation()
 	if not Manager.hintsHaveFocus then
-		if urgent then db.Alpha.Cancel(Manager,1) else Manager:FadeIn(Manager:GetAlpha()) end
+		if urgent then db.Alpha.Cancel(Manager,1);observeOpacity(Manager,1,0) else Manager:FadeIn(Manager:GetAlpha()) end
 	end
 	explorationPresentation(urgent)
 	updateResources(); updateBuffs(); placeNotice()
 end
+db:RegisterCallback('OnAdventureDialogue',function(_,shown)
+	Manager.adventureDialogue=shown or nil
+	if env('dynamicBarHUD') and not Manager.hintsHaveFocus then Manager:FadeIn(Manager:GetAlpha()) end
+end,Manager)
+local lastInput
 local function updateHUD(_, event, unit)
+	if event=='PLAYER_FLAGS_CHANGED' and unit~='player' then return end
 	if event and (event=='UNIT_POWER_UPDATE' or event=='UNIT_MAXPOWER' or event=='UNIT_DISPLAYPOWER' or event:match('^UNIT_SPELLCAST_')) then
 		updateResources(); drawWarning(); return
 	end
@@ -716,7 +784,7 @@ local function updateHUD(_, event, unit)
 	elseif event == 'PLAYER_ENTERING_WORLD' or event == 'PLAYER_LEAVING_WORLD' then interacting,gossip,quest=nil,nil,nil end
 	if event == 'PLAYER_LEAVING_WORLD' then inWorld = false
 	elseif event == 'PLAYER_ENTERING_WORLD' then inWorld = true end
-	local gliding=C_PlayerInfo and C_PlayerInfo.GetGlidingInfo and readable(C_PlayerInfo.GetGlidingInfo())
+	local gliding=CPAPI.Gameplay.gliding()
 	local taxi=UnitOnTaxi and readable(UnitOnTaxi('player'))
 	local riding=IsMounted and CPAPI.Gameplay.mounted() and GetUnitSpeed and (readable(GetUnitSpeed('player')) or 0)>0
 	local travel=hudActive() and not InCombatLockdown() and not encounterActive and not Manager.hintsHaveFocus
@@ -730,11 +798,14 @@ local function updateHUD(_, event, unit)
 		Manager.hudDimmed = false
 	elseif not idleTimer and not Manager.hudDimmed then
 		local timer
-		timer = C_Timer.NewTimer(15, function()
+		local function expire()
 			if timer ~= idleTimer then return end
+			local delay=lastInput and 15-(GetTime()-lastInput)
+			if delay and delay>0 then timer=C_Timer.NewTimer(delay,expire);idleTimer=timer;return end
 			idleTimer = nil
 			if mayDim() then Manager.hudDimmed = true; CPAPI.JournalState('hud','dimmed',true); refreshOpacity() end
-		end)
+		end
+		timer=C_Timer.NewTimer(15,expire)
 		idleTimer = timer
 	end
 	local urgent=event=='PLAYER_REGEN_DISABLED' or event=='ENCOUNTER_START' or event=='PLAYER_SOFT_INTERACT_CHANGED' and hasInteraction()
@@ -745,13 +816,18 @@ local function updateHUD(_, event, unit)
 	if urgent or not event or questActivity[event] or wasDimmed ~= Manager.hudDimmed then refreshOpacity(urgent)
 	else updateResources(); placeNotice() end
 end
+function CPAPI.HUDControllerActivity()
+	if not idleTimer and not Manager.hudDimmed then return end
+	lastInput=GetTime()
+	if Manager.hudDimmed then updateHUD(nil,'CONTROLLER_ACTIVITY') end
+end
 local function configureHUD()
 	hud:UnregisterAllEvents()
 	if env('dynamicBarHUD') and (not CPAPI or not CPAPI.IsCamelotVersion or (CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.dynamicBarHUD)) then
 		for _, event in ipairs({'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_TARGET_CHANGED',
 			'PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD'}) do hud:RegisterEvent(event) end
 		if CPAPI and (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) then
-			for _, event in ipairs({'PLAYER_DEAD','PLAYER_ALIVE','PLAYER_UNGHOST','PLAYER_CONTROL_LOST','PLAYER_CONTROL_GAINED','PLAYER_STARTED_MOVING','PLAYER_STOPPED_MOVING','PLAYER_MOUNT_DISPLAY_CHANGED','ZONE_CHANGED','ZONE_CHANGED_NEW_AREA','DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED','MIRROR_TIMER_START','MIRROR_TIMER_STOP','MIRROR_TIMER_PAUSE','ENCOUNTER_START','ENCOUNTER_END','SCENARIO_UPDATE','NAME_PLATE_UNIT_ADDED','NAME_PLATE_UNIT_REMOVED','UPDATE_MOUSEOVER_UNIT','GROUP_ROSTER_UPDATE','PLAYER_SOFT_INTERACT_CHANGED','QUEST_ACCEPTED','QUEST_WATCH_UPDATE','QUEST_TURNED_IN','QUEST_AUTOCOMPLETE','QUEST_WATCH_LIST_CHANGED','PLAYER_IS_GLIDING_CHANGED','PLAYER_INTERACTION_MANAGER_FRAME_SHOW','PLAYER_INTERACTION_MANAGER_FRAME_HIDE','QUEST_DETAIL','QUEST_COMPLETE','QUEST_PROGRESS','QUEST_FINISHED','GOSSIP_SHOW','GOSSIP_CLOSED','UPDATE_VEHICLE_ACTIONBAR','UPDATE_OVERRIDE_ACTIONBAR','UPDATE_SHAPESHIFT_FORM','UPDATE_POSSESS_BAR','UPDATE_EXTRA_ACTIONBAR'}) do
+			for _, event in ipairs({'PLAYER_DEAD','PLAYER_ALIVE','PLAYER_UNGHOST','PLAYER_CONTROL_LOST','PLAYER_CONTROL_GAINED','PLAYER_FLAGS_CHANGED','PLAYER_STARTED_MOVING','PLAYER_STOPPED_MOVING','PLAYER_MOUNT_DISPLAY_CHANGED','ZONE_CHANGED','ZONE_CHANGED_NEW_AREA','DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED','MIRROR_TIMER_START','MIRROR_TIMER_STOP','MIRROR_TIMER_PAUSE','ENCOUNTER_START','ENCOUNTER_END','SCENARIO_UPDATE','NAME_PLATE_UNIT_ADDED','NAME_PLATE_UNIT_REMOVED','UPDATE_MOUSEOVER_UNIT','GROUP_ROSTER_UPDATE','PLAYER_SOFT_INTERACT_CHANGED','QUEST_ACCEPTED','QUEST_WATCH_UPDATE','QUEST_TURNED_IN','QUEST_AUTOCOMPLETE','QUEST_WATCH_LIST_CHANGED','PLAYER_IS_GLIDING_CHANGED','PLAYER_INTERACTION_MANAGER_FRAME_SHOW','PLAYER_INTERACTION_MANAGER_FRAME_HIDE','QUEST_DETAIL','QUEST_COMPLETE','QUEST_PROGRESS','QUEST_FINISHED','GOSSIP_SHOW','GOSSIP_CLOSED','UPDATE_VEHICLE_ACTIONBAR','UPDATE_OVERRIDE_ACTIONBAR','UPDATE_SHAPESHIFT_FORM','UPDATE_POSSESS_BAR','UPDATE_EXTRA_ACTIONBAR'}) do
 				if not CPAPI.IsEventValid or CPAPI.IsEventValid(event) then hud:RegisterEvent(event) end
 			end
 			for _,event in ipairs({'UNIT_POWER_UPDATE','UNIT_MAXPOWER','UNIT_DISPLAYPOWER','UNIT_SPELLCAST_START','UNIT_SPELLCAST_STOP','UNIT_SPELLCAST_CHANNEL_START','UNIT_SPELLCAST_CHANNEL_STOP'}) do

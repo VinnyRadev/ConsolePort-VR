@@ -61,6 +61,7 @@ if CPAPI.IsModernVersion and GetCVar('ActionButtonUseKeyHeldSpell')~=nil and C_A
 		refreshNativeSlots()
 	end
 	local function schedule()
+		if InCombatLockdown() then observer:RegisterEvent('PLAYER_REGEN_ENABLED');return end
 		if not queued then queued=true;RunNextFrame(refresh) end
 	end
 	observer:SetScript('OnEvent',schedule)
@@ -419,12 +420,14 @@ function AssistedCombatManager:OnUpdate(elapsed)
 		self.updateTimeLeft = self:GetUpdateRate();
 
 		local checkForVisibleButton = false;
-		local spellID = CPAPI.Scrub(C_AssistedCombat.GetNextCastSpell(checkForVisibleButton));
-
-		-- As of Midnight, spellID is intermittently nil, so we only track updates
-		-- when the assisted highlight spell changes to an actual spellID.
+		local spellID = C_AssistedCombat.GetNextCastSpell(checkForVisibleButton);
+		if CPAPI.IsSecret(spellID) then return end
 		local changed = spellID ~= self.lastNextCastSpellID
-		if spellID and (changed or self.refreshHighlights) then
+		if changed or self.refreshHighlights then
+			if changed and not spellID and self.trackAssistedCombat and not self.loggedClear then
+				self.loggedClear = true
+				if CPAPI.JournalAdventure then CPAPI.JournalAdventure('assistedCombat','recommendationCleared',self.lastNextCastSpellID) end
+			end
 			self.refreshHighlights = nil
 			self.lastNextCastSpellID = spellID;
 			if self.trackAssistedCombat then
@@ -433,6 +436,7 @@ function AssistedCombatManager:OnUpdate(elapsed)
 			if changed then
 				for actionButton in pairs(self.autoRotationActionButtons) do
 					actionButton:UpdateAction(true)
+					if CPAPI.JournalAssistedVisual then CPAPI.JournalAssistedVisual(actionButton,spellID) end
 				end
 			end
 		end
