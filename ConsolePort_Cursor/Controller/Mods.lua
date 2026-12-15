@@ -140,6 +140,15 @@ do local NUM_GROUP_LOOT_FRAMES = NUM_GROUP_LOOT_FRAMES or 4;
 	end
 end
 
+-- Focusing the bonus prompt must never invoke its native spending action.
+-- Prefer the nonspending choice. Both buttons keep their own click scripts.
+local function SetupBonusRoll()
+	local prompt = BonusRollFrame and BonusRollFrame.PromptFrame
+	if prompt then SetPanelAttribute(prompt.PassButton, env.Attributes.Priority, 1) end
+end
+SetupBonusRoll()
+_('Blizzard_UIPanels_Game', SetupBonusRoll)
+
 -- High priority frames:
 local function SetupQuestButtons()
 	for _, name in ipairs({'QuestFrameAcceptButton', 'QuestFrameCompleteButton', 'QuestFrameCompleteQuestButton'}) do

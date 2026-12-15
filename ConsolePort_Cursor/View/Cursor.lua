@@ -109,6 +109,17 @@ local function belongsTo(node,parent)
 	end
 end
 
+-- Only the native Forever listing form. Its generated radio callbacks
+-- feed the protected automatic search on the next active-entry update.
+local function listingDropdown(node)
+	local form = CPAPI.IsCamelotVersion and LFGListingFrame
+	if not form or not node then return end
+	local view = form.ActivityView
+	if view and node == view.PlayStyleDropdown then return 'playstyle' end
+	if view and node == view.VoiceChatDropdown then return 'voice' end
+	if form.GroupRoleButtons and node == form.GroupRoleButtons.RoleDropdown then return 'role' end
+end
+
 local function clearBattleKey(owner,key)
 	local claim = battleOverrides[key]
 	battleOverrides[key] = nil
@@ -318,7 +329,7 @@ function Cursor:OnStackChanged(hasFrames)
 		if not hasFrames then self.inputResume=nil end
 		return
 	end
-	if CPAPI.IsRetailVersion then
+	if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
 		if Stack:IsCursorObstructed() then
 			if self.ResetPointerInput then self:ResetPointerInput() end
 			if self:IsShown() then
@@ -328,7 +339,14 @@ function Cursor:OnStackChanged(hasFrames)
 			return
 		elseif self.resumeAfterObstructor then
 			self.resumeAfterObstructor = nil
-			if hasFrames then return self:Enable() end
+			if hasFrames then
+				-- The native navigator can take focus while a ring is open.
+				if CPAPI.IsCamelotVersion then
+					local _,_,native=Stack:GetForeverPanel()
+					if native then return end
+				end
+				return self:Enable()
+			end
 		end
 	end
 	if CPAPI.IsCamelotVersion then
@@ -462,7 +480,7 @@ function Cursor:Release()
 end
 
 function Cursor:IsObstructed()
-	return self:InCombat(), CPAPI.IsRetailVersion and Stack:IsCursorObstructed() or false, self.isCombatPaused;
+	return self:InCombat(), (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and Stack:IsCursorObstructed() or false, self.isCombatPaused;
 end
 
 function Cursor:IsAnimating()
@@ -489,6 +507,10 @@ end
 
 function Cursor:ScanUI()
 	local root = self.foreverModal or BankFrame and bankFocusRoot()
+	if not root and self.listingSession then root = self.listingSession.menu end
+	if env.ActiveTrainerMenu then root = env.ActiveTrainerMenu() or root end
+	if not root and env.InteriorFocus and belongsTo(self:GetCurrentNode(), WorldMapFrame) and not env.InteriorFocus.FloorPicker:IsMenuOpen() then root=env.InteriorFocus end
+	if CPAPI and CPAPI.GetTalentPlannerPanel then root = CPAPI.GetTalentPlannerPanel() or root end
 	if root then return Node(root) end
 	if db('UIaccessUnlimited') and not CPAPI.IsNativeNavigationActive() then
 		Node(unpack(env.UnlimitedFrameStack))
@@ -545,6 +567,9 @@ function Cursor:SetCurrentNode(node, assertNotMouse, forceEnable)
 		return true
 	end
 	local root = self.foreverModal or BankFrame and bankFocusRoot()
+	if env.ActiveTrainerMenu then root = env.ActiveTrainerMenu() or root end
+	if not root and env.InteriorFocus and belongsTo(node, WorldMapFrame.ScrollContainer) and not env.InteriorFocus.FloorPicker:IsMenuOpen() then root=env.InteriorFocus end
+	if CPAPI and CPAPI.GetTalentPlannerPanel then root = CPAPI.GetTalentPlannerPanel() or root end
 	if root and not belongsTo(node, root) then return end
 	local object = Node.ScanLocal(node)[1]
 	if object and (not assertNotMouse or isGamepadActive or forceEnable) then
@@ -858,13 +883,87 @@ do  -- Create input proxy for basic controls
 		return button, 'UIOnMouse', EmuClick, EmuClickInit, EmuClickClear, node, button;
 	end
 
-	-- Modern dropdowns open from an intrinsic OnMouseDown, which is
-	-- invisible to GetScript and not fired by binding clicks. Opens on
-	-- release, so the release cannot leak into the focused menu item.
+	-- The listing form already populated its menus in SetupMenu/OnShow.
+	-- Open that description directly. Calling DropdownButton:OpenMenu here
+	-- would regenerate the radio callbacks and write menuDescription in Lua.
+	local function finderMenu(stage, kind, value)
+		if CPAPI.JournalFinderMenu then CPAPI.JournalFinderMenu(stage,kind,value) end
+	end
+
+	local function toggleListingMenu(node, kind)
+		if not node:IsEnabled() or not node:IsVisible() then return end
+		local manager = Menu and Menu.GetManager and Menu.GetManager()
+		local current = manager and manager:GetOpenMenu()
+		if current and current.GetOwnerRegion and current:GetOwnerRegion() == node then
+			return current:Close()
+		end
+		local description = node.GetMenuDescription and node:GetMenuDescription()
+		local menu
+		if manager and manager.OpenMenu and node.menuAnchor and description and description:HasElements() then
+			menu = manager:OpenMenu(node, description, node.menuAnchor)
+		end
+		if not menu then
+			-- Older or uninitialized controls retain the 126 release toggle.
+			node:SetMenuOpen(not node:IsMenuOpen())
+			finderMenu('owner toggle',kind,node:IsMenuOpen())
+			return
+		end
+
+		local session = {menu=menu, kind=kind}
+		Cursor.listingSession = session
+		menu:SetClosedCallback(function(closed, reason)
+			if Cursor.listingSession ~= session then return end
+			Cursor.listingSession = nil
+			local focus = Cursor:GetCurrentNode()
+			local owned = focus == node or (focus and not focus:IsForbidden() and belongsTo(focus,closed))
+			finderMenu('closed',kind)
+			node:OnMenuClosed(closed, reason)
+			-- The menu recycles its children during close. Rebind the owner
+			-- after teardown, never over a different menu or a new selection.
+			if owned then RunNextFrame(function()
+				local now = Cursor:GetCurrentNode()
+				if Cursor.listingSession or manager:GetOpenMenu() or Cursor:InCombat() or not Cursor:IsShown()
+					or not IsUsingGamepad() or node:IsForbidden() or not node:IsVisible()
+					or listingDropdown(node) ~= kind or not node:IsEnabled()
+					or (now and now ~= focus and now ~= node and Node.IsRelevant(now)) then
+					return finderMenu('restore skipped',kind)
+				end
+				Cursor:SetCurrentNodeIfActive(node,true)
+				finderMenu('restore',kind,Cursor:GetCurrentNode()==node and Cursor.boundNode==node)
+			end) end
+		end)
+		node:OnMenuOpened(menu)
+		finderMenu('opened',kind,manager:GetOpenMenu()==menu and menu:IsVisible())
+		-- Stack normally focuses the first item after layout. A menu frame
+		-- can itself be mouse-enabled, so verify focus reached an actual row.
+		RunNextFrame(function()
+			if Cursor.listingSession ~= session or Cursor:InCombat() or not Cursor:IsShown()
+				or manager:GetOpenMenu() ~= menu or menu:IsForbidden() or not menu:IsVisible()
+				or not IsUsingGamepad() then return end
+			if not session.choice then
+				for _, item in ipairs(Node.ScanLocal(menu)) do
+					local row = item.node
+					if row.GetElementDescription and row.IsEnabled and row:IsEnabled() and row:GetElementDescription() then
+						Cursor:SetCurrentNodeIfActive(row,true)
+						break
+					end
+				end
+			end
+			if not session.choice then finderMenu('no row focus',kind,false) end
+		end)
+	end
+
+	-- Match the existing controller press/release contract even with
+	-- freelook active, no mouse focus, or a pointer over a different frame.
 	local MenuClick = function(self, down)
 		local node = GetPressedTarget(self, down)
 		if node and down == false then
-			node:SetMenuOpen(not node:IsMenuOpen())
+			local kind = listingDropdown(node)
+			if kind then return toggleListingMenu(node,kind) end
+			local open=not node:IsMenuOpen()
+			if CPAPI.JournalStage then CPAPI.JournalStage('dropdown','requested',open) end
+			node:SetMenuOpen(open)
+			if CPAPI.JournalReadback then CPAPI.JournalReadback('dropdown',node,open,'navigation') end
 		end
 	end
 
@@ -964,13 +1063,47 @@ local function characterNeighbor(node,key)
     return best
 end
 
+-- Only bridge the gap at the ends of the trainer list. Never synthesize Train.
+local function trainerEdge(cursor,key)
+	local trainer=CPAPI.IsCamelotVersion and ClassTrainerFrame
+	if not trainer or not trainer:IsVisible() or InCombatLockdown() or cursor.mousePointerPriority then return end
+	local box,train=trainer.ScrollBox,trainer.TrainButton
+	local node=cursor:GetCurrentNode()
+	if not box or not box.ForEachFrame or not train or not node or node:IsForbidden() then return end
+	local dir=Node.GetNavigationKey(key)
+	local fromButton=node==train and dir=='UP'
+	if not fromButton and (dir~='DOWN' or not belongsTo(node,box)) then return end
+	if not CPAPI.Scrub(train:IsVisible()) or not CPAPI.Scrub(train:IsEnabled()) then return end
+	local bottom,top=CPAPI.Scrub(box:GetBottom(),box:GetTop())
+	if not bottom or not top then return end
+	local last,y
+	box:ForEachFrame(function(row)
+		if not row:IsForbidden() and CPAPI.Scrub(row:IsVisible()) then
+			local _,center=CPAPI.Scrub(row:GetCenter())
+			if center and center>=bottom and center<=top and (not y or center<y) then last,y=row,center end
+		end
+	end)
+	if not last or not (fromButton or belongsTo(node,last)) then return end
+	local destination=fromButton and last or train
+	local target=Node.ScanLocal(destination)[1]
+	if not target or target.node~=destination then return end
+	local result=cursor:SetCurrent(target)
+	CPAPI.JournalFocus(destination,cursor:GetCurrentNode())
+	return result
+end
+
 function Cursor:Navigate(key)
 	if self.NavigateEquipmentFlyout and self:NavigateEquipmentFlyout(Node.GetNavigationKey(key)) then return end
 	local panel=ConsolePortAdventurePanel
 	if panel and panel.NavigateBank and panel.NavigateBank(self:GetCurrentNode(),Node.GetNavigationKey(key)) then return end
 	local root = self.foreverModal or BankFrame and bankFocusRoot()
+	if not root and self.listingSession then root = self.listingSession.menu end
+	if env.ActiveTrainerMenu then root = env.ActiveTrainerMenu() or root end
+	if not root and env.InteriorFocus and belongsTo(self:GetCurrentNode(), WorldMapFrame) and not env.InteriorFocus.FloorPicker:IsMenuOpen() then root=env.InteriorFocus end
+	if CPAPI and CPAPI.GetTalentPlannerPanel then root = CPAPI.GetTalentPlannerPanel() or root end
 	if not root and ConsolePortSpellMenu and ConsolePortSpellMenu:IsVisible() and belongsTo(self:GetCurrentNode(),ConsolePortSpellMenu) then root=ConsolePortSpellMenu end
 	if root then
+		if root==env.InteriorFocus and root.NavigateInterior(self:GetCurrentNode(),Node.GetNavigationKey(key)) then return end
 		Node(root)
 		local current = Node.NavigateToArbitraryCandidate(self.Cur, self.Old, self:GetCenter())
 		if not current or not self.Cur or current.node ~= self.Cur.node then return self:SetCurrent(current) end
@@ -978,6 +1111,7 @@ function Cursor:Navigate(key)
 		if not changed then target = Node.NavigateToClosestCandidate(current, key) end
 		return self:SetCurrent(target or current)
 	end
+	if CPAPI.IsCamelotVersion then local edge=trainerEdge(self,key);if edge then return edge end end
 	self:SyncCharacterControls(self:GetCurrentNode())
     local modelTarget=characterNeighbor(self:GetCurrentNode(),key)
     if modelTarget then
@@ -1067,6 +1201,12 @@ local function folioDirection(cursor,tree,key)
 end
 
 function Cursor:Input(key, caller, isDown)
+	if self.listingSession and key and key == db('Settings/UICursorCancel')
+		and Menu.GetManager():GetOpenMenu() == self.listingSession.menu
+		and belongsTo(self:GetCurrentNode(),self.listingSession.menu) then
+		if isDown == false then self.listingSession.menu:Close() end
+		return
+	end
 	local target, changed
 	if isDown and key then
 		if self.Cur and self.Cur.trackOwner and self:ResolveTrackFocus(self.Cur) ~= self.Cur.node then
@@ -1251,6 +1391,7 @@ do	local function IsDisabledButton(node)
 			self.enteringNode = entering
 			if (CPAPI.IsRetailVersion or (CPAPI.IsCamelotVersion and not CPAPI.IsNativeNavigationActive())) and serial == self.selectionSerial and self.hoveredNode == node and Node.IsRelevant(node) then
 				Hooks:RefreshFocusedBagTooltip(node)
+				if Hooks.RefreshSetHint then Hooks:RefreshSetHint(node) end
 				if (Hooks:GetCollectionRow(node) or BankFrame and Hooks:GetBankSettingsTab(node)) and not Hooks.collectionHints then
 					Hooks.collectionOwner=node
 					Hooks.collectionHints=ConsolePort:ToggleHintFocus(node,true)
@@ -1339,6 +1480,16 @@ function Cursor:Select(node, object, super, triggerOnEnter, automatic, serial)
 	if PetBattleFrame and (CPAPI.IsRetailVersion or (CPAPI.IsCamelotVersion and not CPAPI.IsNativeNavigationActive())) then self:SetPetShortcuts(node) end
 	if self.boundNode~=node and CPAPI.CompatibilityFocus then CPAPI.CompatibilityFocus(node) end
 	self.boundNode = node
+	local listing = self.listingSession
+	if listing and node.GetElementDescription and belongsTo(node,listing.menu) then
+		local choice = node:GetElementDescription()
+		if choice and choice ~= listing.choice then
+			if CPAPI.JournalFinderMenu then
+				CPAPI.JournalFinderMenu(listing.choice and 'navigate' or 'focus',listing.kind,choice)
+			end
+			listing.choice = choice
+		end
+	end
     self:SyncCharacterControls(node)
 	if self.UpdateInterfaceTabs then self:UpdateInterfaceTabs(node) end
 	if self.UpdateContextGuidance then self:UpdateContextGuidance(node) end
@@ -1790,7 +1941,10 @@ if CPAPI.IsRetailVersion then
 		physical[click] = button
 		Cancel(click)
 		if dropdown then
-			node:SetMenuOpen(not node:IsMenuOpen())
+			local open=not node:IsMenuOpen()
+			if CPAPI.JournalStage then CPAPI.JournalStage('dropdown','requested',open) end
+			node:SetMenuOpen(open)
+			if CPAPI.JournalReadback then CPAPI.JournalReadback('dropdown',node,open,'pointer') end
 		elseif native then
 			relay:SetAttribute('clickbutton', node)
 			relay:SetAttribute(CPAPI.ActionTypePress, 'click')
@@ -1801,7 +1955,9 @@ if CPAPI.IsRetailVersion then
 			pending[click] = {button=button,node=node, route=route, slot=slot, bag=bag, guid=guid, data=data, click=click, prefix=prefix,questID=node.questID,allowModifiers=node.popUpType=='COMPLETE' or node.popUpType=='OFFER'}
 			Watch(true)
 		else
+			if route=='menu' and CPAPI.JournalReadback then CPAPI.JournalReadback('selection',node,nil,'before') end
 			SimulateMouseClick(click)
+			if route=='menu' and CPAPI.JournalReadback then CPAPI.JournalReadback('selection',node,nil,'after') end
 		end
 	end
 
@@ -1986,7 +2142,7 @@ function Cursor:SetClickButtonsForNode(node, macroReplacement, isClickable)
 		local name=node:GetName()
 		if name and _G[name]==node then outfitAccept=name end
 	end
-	local nativePopupButton=CPAPI.IsRetailVersion and dialog and not dialog:IsForbidden()
+	local nativePopupButton=(CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and dialog and not dialog:IsForbidden()
 		and CPAPI.Scrub(dialog.which) and dialog.GetButton1 and dialog.ButtonContainer==parent and node.GetID and node:GetID() and node:GetName()
 	if nativePopupButton and _G[nativePopupButton]~=node then nativePopupButton=nil end
 	local corpsePopup=parent and not parent:IsForbidden() and CPAPI.Scrub(parent.which)=='RECOVER_CORPSE' and parent
@@ -1996,6 +2152,28 @@ function Cursor:SetClickButtonsForNode(node, macroReplacement, isClickable)
 		CPAPI.JournalHealth.ResurrectionStage('corpseAcceptSelected',node)
 	end
 	self.corpseFocus=corpseAccept and node or nil
+	-- Forever reads the listing state again on LFG_LIST_ACTIVE_ENTRY_UPDATE,
+	-- then performs a protected search. Leave the actual click with Blizzard.
+	local listing = CPAPI.IsCamelotVersion and LFGListingFrame
+	local listingControl, listingName
+	if listing and isClickable and listing:IsShown() and parent and not parent:IsForbidden() then
+		local activity = listing.ActivityView
+		listingControl = node == listing.PostButton or node == listing.BackButton
+			or parent == listing.CategoryView or parent == listing.SoloRoleButtons
+			or parent == listing.NewPlayerFriendlyButton
+			or (activity and activity.ScrollBox and (node == parent.CheckButton or node == parent.NameButton
+				or node == parent.ExpandOrCollapseButton) and belongsTo(parent,activity.ScrollBox))
+		if not listingControl and node.GetElementDescription and Menu and Menu.GetManager then
+			local menu = Menu.GetManager():GetOpenMenu()
+			-- A radio choice already has a native OnClick. Do not separately
+			-- run the menu manager's mouse scripts from the input relay.
+			listingControl = menu and menu.GetOwnerRegion and listingDropdown(menu:GetOwnerRegion()) and belongsTo(node,menu)
+		end
+		if listingControl then
+			local name = node:GetName()
+			if name and _G[name] == node then listingName = name end
+		end
+	end
 	local nativeQueueButton = CPAPI.IsRetailVersion and ((HonorFrame and node == HonorFrame.QueueButton) or
 		(ConquestFrame and node == ConquestFrame.JoinButton)) and node:GetName()
 	local mouse = db.Gamepad and db.Gamepad.Mouse
@@ -2037,6 +2215,14 @@ function Cursor:SetClickButtonsForNode(node, macroReplacement, isClickable)
 			return Input:SetButton(key,self,node,true,click,true)
 		elseif click == 'LeftButton' and outfitAccept then
 			Input:SetGlobal(modifier .. button, self, outfitAccept, true, click)
+		elseif listingControl and click == 'LeftButton' then
+			if listingName then
+				Input:SetGlobal(key, self, listingName, true, click)
+			else
+				-- Anonymous categories and recycled rows retain their secure
+				-- delegate without calling the target's mouse scripts from Lua.
+				Input:SetButton(key, self, node, true, click, true)
+			end
 		elseif nativeQueueButton then
 			Input:SetGlobal(modifier .. button, self, nativeQueueButton, true, click)
 		elseif click == 'LeftButton' and isClickable and CPAPI.IsRetailVersion and HonorFrame and
@@ -2100,6 +2286,9 @@ function Cursor:AttemptDragStart()
 end
 
 do local function GetCloseButton(node)
+		if node == GroupLootHistoryFrame and node.ClosePanelButton and node.ClosePanelButton:IsShown() then
+			return node.ClosePanelButton;
+		end
 		if rawget(node, 'CloseButton') then
 			return node.CloseButton;
 		end
@@ -2135,7 +2324,7 @@ do local function GetCloseButton(node)
 		end
 		if not cancelButton then return end;
 
-		if Hooks:GetCancelClickHandler(node) then
+		if (self.listingSession and belongsTo(node,self.listingSession.menu)) or Hooks:GetCancelClickHandler(node) then
 			return self:SetBasicControl(cancelButton)
 		end
 
@@ -2240,6 +2429,16 @@ end
 -- Native equipment flyouts build and recycle their buttons after opening.
 do
 	local flyout=EquipmentFlyoutFrame
+	-- Mainline's native multi-page updater also addresses controller prompts.
+	-- The two-arrow layout lacks them. Each follows its corresponding arrow.
+	local nav = flyout and flyout.NavigationFrame
+	if CPAPI.IsRetailVersion and nav and nav.PrevButton and nav.NextButton
+	and nav.PrevButton.SetEnabled and nav.NextButton.SetEnabled then
+		nav.PageTurnIndicatorLeft = nav.PageTurnIndicatorLeft or nav.PrevButton
+		nav.PrevPagePrompt = nav.PrevPagePrompt or nav.PrevButton
+		nav.PageTurnIndicatorRight = nav.PageTurnIndicatorRight or nav.NextButton
+		nav.NextPagePrompt = nav.NextPagePrompt or nav.NextButton
+	end
 	if flyout and EquipmentFlyout_UpdateItems and EquipmentFlyout_ChangePage then
 		local owner,initial,expected,previousLink,queued
 		local observed=setmetatable({},{__mode='k'})

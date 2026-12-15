@@ -148,7 +148,10 @@ local function release(i)
 	if hints[i] then hints[i]:Hide() end
 	local widget=claims[i]
 	claims[i]=nil
-	if widget then widget:ClearOverride(env.InterfaceTabs) end
+	if widget then
+		widget:ClearOverride(env.InterfaceTabs)
+		if CPAPI.JournalReadback then CPAPI.JournalReadback('tabRelease',widget,env.InterfaceTabs,i) end
+	end
 end
 
 local function hint(i,target)

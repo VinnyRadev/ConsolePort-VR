@@ -203,6 +203,10 @@ end
 db:RegisterCallback('OnControllerDisconnected', Scroll.Release, Scroll)
 
 function Scroll:GetScrollButtonsForController(node, super)
+	if node and env.InteriorFocus and (node==env.InteriorFocus or node.InteriorMapOwner==env.InteriorFocus) then
+		self:SetController(env.InteriorFocus)
+		return self.Up, self.Down
+	end
 	if self:IsValidScrollController(super) then
 		self:SetController(super)
 		return self.Up, self.Down;

@@ -116,6 +116,7 @@ env.StandaloneFrameStack = {
 	'CovenantPreviewFrame';
 	'EngravingFrame';
 	'EquipmentFlyoutFrame';
+	'GroupLootHistoryFrame';
 	'LFGDungeonReadyPopup';
 	'OpenMailFrame';
 	'PetBattleFrame';
@@ -154,7 +155,7 @@ if CPAPI.IsCamelotVersion then
 end
 
 env.StaticPopupStack = {};
-env.GroupLootStack   = {};
+env.GroupLootStack   = {'BonusRollFrame'};
 
 for i=1, (NUM_CONTAINER_FRAMES   or 13) do tinsert(env.StandaloneFrameStack, 'ContainerFrame'..i) end
 for i=1, (NUM_GROUP_LOOT_FRAMES  or 4)  do tinsert(env.GroupLootStack,       'GroupLootFrame'..i) end

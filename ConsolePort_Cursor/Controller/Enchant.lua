@@ -258,6 +258,10 @@ function E:Release()
 	if not InCombatLockdown() then db.Layers:ReleaseAll(hotkeys) end
 	heldTarget, focusedNode, focusedItem, physicalAction = nil, nil, nil, nil
 	hotkeys:SetScript('OnUpdate', nil)
+	if CPAPI.JournalCheckpoint and hotkeys.GetScript then
+		local running=hotkeys:GetScript('OnUpdate')~=nil
+		CPAPI.JournalCheckpoint('enchant',running and 'incomplete' or 'observer stopped',false,running,InCombatLockdown())
+	end
 end
 
 function E:Bind(cursor,node)

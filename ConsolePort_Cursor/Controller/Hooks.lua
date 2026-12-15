@@ -76,6 +76,7 @@ local function openBankSettings(tab)
 end
 
 function Hooks:OnNodeLeave()
+	if self.ClearSetHint then self:ClearSetHint() end
 	if self.collectionHints then self.collectionHints:ToggleHintFocus(self.collectionOwner,false);self.collectionHints,self.collectionOwner=nil,nil end
 	self.dressupItem,
 	self.bagLocation,
@@ -86,6 +87,7 @@ end
 
 function Hooks:ProcessInterfaceCursorEvent(button, down, node)
 	if down ~= false then return end;
+	if self.ConfirmSetDelete and button==db('Settings/UICursorSpecial') and node and not node:IsForbidden() and node.DeleteButton and self:ConfirmSetDelete(node) then return true end
 	if self:IsCancelClick(button) then
 		local cancelClickHandler = self:GetCancelClickHandler(node)
 		if cancelClickHandler then
@@ -458,7 +460,8 @@ do -- Tooltip hooking
 	-- Some appearance tokens also pass IsEquippableItem. An on-use spell
 	-- alone is insufficient: actual equipment (such as a trinket) can have one.
 	local function LearnsAppearance(itemID)
-		if not CPAPI.IsRetailVersion then return false end
+		if not (C_Item.GetItemLearnTransmogSet and C_Item.IsCosmeticItem and C_Item.IsConsumableItem
+			and C_Item.GetItemSpell and C_Item.GetItemInfoInstant) then return false end
 		local setID = CPAPI.Scrub(C_Item.GetItemLearnTransmogSet(itemID))
 		if setID and setID > 0 then return true end
 		return CPAPI.Scrub(C_Item.IsCosmeticItem(itemID))
@@ -475,10 +478,10 @@ do -- Tooltip hooking
 			local item = C_Container.GetContainerItemInfo(bag, slot)
 			itemID = item and CPAPI.Scrub(item.itemID)
 		end
-		if CPAPI.IsRetailVersion and BankFrame and BankFrame:IsShown() and BankFrame.GetActiveBankType then
+		if BankFrame and BankFrame:IsShown() and BankFrame.GetActiveBankType and C_Bank and C_Bank.CanUseBank then
 			local bankType = BankFrame:GetActiveBankType()
 			if bankType and C_Bank.CanUseBank(bankType) and
-				(bag < 0 or bag > NUM_TOTAL_EQUIPPED_BAG_SLOTS or C_Bank.IsItemAllowedInBankType(bankType, location)) then
+				(bag < 0 or bag > (NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or math.huge) or C_Bank.IsItemAllowedInBankType and C_Bank.IsItemAllowedInBankType(bankType, location)) then
 				Hooks:SetUseItemPrompt(tip, MOVE or 'Move')
 			end
 		elseif CPAPI.IsMerchantAvailable then
@@ -527,7 +530,8 @@ do -- Tooltip hooking
 			local target = e and e:FromNode(owner)
 			if e and e:CanEnchant(target) then
 				e:Prompts(self,target); Hooks:AddItemMenuPrompt(self)
-			elseif CPAPI.IsRetailVersion and owner:GetName() and owner:GetName():match('^Character[%a%d]+Slot$') then
+			elseif (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.socketItems)
+				and owner:GetName() and owner:GetName():match('^Character[%a%d]+Slot$') then
 				local equipmentLink = GetInventoryItemLink('player',owner:GetID())
 				if equipmentLink and (C_Item.GetItemNumSockets(equipmentLink) or 0)>0 then Hooks:AddItemMenuPrompt(self) end
 			end
@@ -625,7 +629,7 @@ do -- Tooltip hooking
 			if tip == Hooks.spellTooltip then Hooks.spellID, Hooks.spellTooltip, Hooks.spellOwner, Hooks.spellBookInfo = nil end
 		end)
 	end
-	if CPAPI.IsRetailVersion and hooksecurefunc and GameTooltip and GameTooltip.SetBagItem then
+	if CPAPI.IsModernVersion and hooksecurefunc and GameTooltip and GameTooltip.SetBagItem then
 		hooksecurefunc(GameTooltip, 'SetBagItem', function(tip)
 			if tip:IsForbidden() or not tip:IsShown() then return end
 			local hadPrompt = bagPrompted[tip]
@@ -635,7 +639,7 @@ do -- Tooltip hooking
 	end
 
 	if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall then
-		if CPAPI.IsRetailVersion and TooltipDataProcessor.AllTypes then
+		if CPAPI.IsModernVersion and TooltipDataProcessor.AllTypes then
 			if TooltipDataProcessor.AddTooltipPreCall then
 				TooltipDataProcessor.AddTooltipPreCall(TooltipDataProcessor.AllTypes, function(tip)
 					if tip:IsForbidden() then return end
@@ -688,8 +692,9 @@ local function WrappedExecute(func, execEnv, ...)
 	if not pcall(setfenv, func, setmetatable(execEnv, {__index = fenv})) then
 		return false, func(...);
 	end
-	func(...)
+	local ok, failure = pcall(func, ...)
 	setfenv(func, fenv)
+	if not ok then error(failure, 0) end
 	return true;
 end
 

@@ -97,7 +97,7 @@ function Nudge:IsAnyButtonDown()
 end
 
 function Nudge:OnGamePadButtonDown(button)
-	if CPAPI.IsRetailVersion and db.Gamepad:IsPointerClickChord(button) then
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and db.Gamepad.IsPointerClickChord and db.Gamepad:IsPointerClickChord(button) then
 		return CPPropagationMixin.SetPropagation(self, true)
 	end
 	local closure = self.Flags[button];

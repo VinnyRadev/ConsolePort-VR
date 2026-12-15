@@ -1,5 +1,5 @@
 ## Interface: 120107, 120105, 120100, 16001
-## Version: 1.1.0
+## Version: 1.2.1
 ## X-Supported-Clients: Retail, WoW Forever
 ## X-Upstream: https://github.com/seblindfors/ConsolePort/tree/3.3.16
 ## IconTexture: Interface\AddOns\ConsolePort\Assets\Textures\Logo\CP_Thumb
@@ -16,6 +16,7 @@ Database.lua
 
 Controller\Stack.lua
 Controller\Hooks.lua
+Controller\EquipmentSets.lua
 Controller\Enchant.lua
 Controller\Mods.lua
 Controller\Scripts.lua
@@ -27,7 +28,13 @@ Controller\InterfaceTabs.lua
 Controller\Nudge.lua
 Controller\Geography.lua
 Controller\ForeverGeography.lua
+Controller\ForeverTransport.lua
 Controller\RetailOverlay.lua
 Controller\ForeverOverlay.lua
+Controller\ForeverFloors.lua
+Controller\ForeverEncounters.lua
+Controller\ForeverBosses.lua
+Controller\ForeverLevels.lua
+Controller\ForeverInteriors.lua
 Controller\WorldNavigation.lua
 Controller\ContextGuidance.lua

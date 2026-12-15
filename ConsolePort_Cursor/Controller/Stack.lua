@@ -239,7 +239,7 @@ do local tracked, visible, buffer, hooks, watchers, obstructors = {}, {}, {}, {}
 		end
 	end
 
-	if CPAPI.IsRetailVersion then
+	if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
 		db:RegisterCallback('OnRadialShown', function(self, shown, ring)
 			self:SetCursorObstructor(ring, shown)
 		end, Stack)
@@ -431,6 +431,43 @@ do local tracked, visible, buffer, hooks, watchers, obstructors = {}, {}, {}, {}
 		end
 		local function onDescription(_, description)
 			description:AddMenuAcquiredCallback(CatchPoolFrame)
+		end
+		if CPAPI.IsCamelotVersion and menu.ModifyMenu then
+			-- Acquisition is shared by the root and its filter flyout. GetOpenMenu only returns the root.
+			local levels={}
+			local function active()
+				local trainer=ClassTrainerFrame
+				if trainer and trainer:IsShown() and mgr:GetOpenMenu()==levels[1] then
+					for i=#levels,1,-1 do
+						local level=levels[i]
+						if not level:IsForbidden() and CPAPI.Scrub(level:IsVisible()) then return level end
+					end
+				end
+			end
+			env.ActiveTrainerMenu=active
+			local function selectLevel()
+				if isLocked or isObstructed or InCombatLockdown() or not ClassTrainerFrame or not ClassTrainerFrame:IsShown() then return end
+				local target=active()
+				if not target and not mgr:GetOpenMenu() then target=ClassTrainerFrame.FilterDropdown end
+				if target and not Stack.IsNativeNode(target) then
+					local moved=db.Cursor:SetCurrentNodeIfActive(target,true)
+					if CPAPI.JournalState then CPAPI.JournalState('navigation','trainerMenuDepth',#levels) end
+				end
+			end
+			tags.MENU_TRAINER_FILTER=true
+			menu.ModifyMenu('MENU_TRAINER_FILTER',function(_,description)
+				description:AddMenuAcquiredCallback(function(level)
+					CatchPoolFrame(level)
+					levels[#levels+1]=level
+					RunNextFrame(selectLevel)
+				end)
+				description:AddMenuReleasedCallback(function(level)
+					for i=#levels,1,-1 do
+						if levels[i]==level then table.remove(levels,i);break end
+					end
+					RunNextFrame(selectLevel)
+				end)
+			end)
 		end
 		local function CatchOpenMenu()
 			local openMenu = mgr:GetOpenMenu()

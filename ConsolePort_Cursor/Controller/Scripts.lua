@@ -18,10 +18,10 @@ end
 -- Physical mouse hover owns the native alert timer. Controller focus is
 -- synthetic and can outlive an alert, including while another panel is open.
 local pinAnchor
-local function HandleRetailHover(node, name, handler)
+local function HandleRetailHover(node, name, handler, alertsOnly)
 	if name ~= 'OnEnter' and name ~= 'OnLeave' then return end
 	-- Native talent currency widget layout uses restricted measurements on Retail.
-	if TalentFrameCurrencyDisplayMixin and node.UpdateWidgetSet==TalentFrameCurrencyDisplayMixin.UpdateWidgetSet
+	if not alertsOnly and TalentFrameCurrencyDisplayMixin and node.UpdateWidgetSet==TalentFrameCurrencyDisplayMixin.UpdateWidgetSet
 		and node.UpdateWidgetSet and node.uiWidgetSetID then
 		if name=='OnEnter' and not node:IsMouseOver() then
 			local text=node.Text and CPAPI.Scrub(node.Text:GetText())
@@ -31,7 +31,7 @@ local function HandleRetailHover(node, name, handler)
 	end
 	-- The PaperDoll mastery hover calculates with restricted combat ratings.
 	-- Use the native stat row's already formatted label and value for controller focus.
-	if Mastery_OnEnter and node.onEnterFunc == Mastery_OnEnter then
+	if not alertsOnly and Mastery_OnEnter and node.onEnterFunc == Mastery_OnEnter then
 		if name=='OnEnter' and not node:IsMouseOver() then
 			GameTooltip:SetOwner(node,'ANCHOR_RIGHT')
 			GameTooltip:SetText(MASTERY or 'Mastery')
@@ -54,6 +54,7 @@ local function HandleRetailHover(node, name, handler)
 		end
 		return true
 	end
+	if alertsOnly then return end
 	if name=='OnLeave' and pinAnchor and pinAnchor:GetParent()==node then
 		if GameTooltip:IsOwned(pinAnchor) then GameTooltip:Hide() end
 		pinAnchor:SetParent(UIParent)
@@ -104,7 +105,7 @@ local function DispatchScript(node, name, ...)
 	end
 	local handlers = Scripts[name]
 	local main = node:GetScript(name)
-	if CPAPI.IsRetailVersion and HandleRetailHover(node, name, main) then return end
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and HandleRetailHover(node, name, main, CPAPI.IsCamelotVersion) then return end
 	local replacement = handlers[node] or handlers[main]
 	if replacement then return replacement(node, ...) end
 
