@@ -99,7 +99,12 @@ local function ShowDataContainer()
 							if active and buttonID then
 								return active:GetTooltipButtonPrompt(buttonID, buttonIndex);
 							end
-							return L('Button %d', value);
+							local label = L('Button %d', tonumber(buttonIndex));
+							if CPAPI and CPAPI.JournalCheckpoint then
+								local valid = type(label)=='string' and label~='';
+								CPAPI.JournalCheckpoint('keyboardLabel',valid and 'observed' or 'incomplete',true,valid,'fallback')
+							end
+							return label;
 						end;
 						['^%d+/(%d+)/(%d+)$'] = function(buttonIndex, keyIndex)
 							local modID = GetModifier(keyIndex);

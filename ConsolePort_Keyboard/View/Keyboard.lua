@@ -69,11 +69,17 @@ end
 
 function Keyboard:OnGamePadButtonDown(button)
 	if self.NativeEditOwnsInput and self:NativeEditOwnsInput() then return self:SetPropagation(true) end
-	if CPAPI.IsRetailVersion and db.Gamepad:IsPointerClickChord(button) then
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and db.Gamepad.IsPointerClickChord and db.Gamepad:IsPointerClickChord(button) then
 		return self:SetPropagation(true)
 	end
 	if self.ChatEnterIsBound and self:ChatEnterIsBound(button) then
 		return self:SetPropagation(true)
+	end
+	if self.SubmitChatInput and self.commands[button] == self.Enter and self:IsChatField(self.focusFrame)
+	and not IsModifierKeyDown() then
+		self:SetPropagation(false)
+		if not self:Stroke(button) then self:SubmitChatInput() end
+		return
 	end
 	local callback = self.commands[button];
 	if callback then

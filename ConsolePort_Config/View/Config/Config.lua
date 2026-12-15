@@ -583,8 +583,13 @@ end
 function Config:SetCurrentPanelByID(id)
 	local panel = env:GetPanelByID(id)
 	assert(panel, 'Panel does not exist: ' .. tostring(id))
-	if not panel:IsEnabled() then return end;
+	if not panel:IsEnabled() then
+		if CPAPI.JournalStage then CPAPI.JournalStage('settingsPanel','restricted','panel disabled') end
+		return
+	end
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('settingsPanel','requested',id,self.currentPanelID,'enabled panel') end
 	env:TriggerEvent('OnPanelShow', id)
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('settingsPanel',panel,id,self.currentPanelID) end
 end
 
 function Config:SetCurrentPanel(name)

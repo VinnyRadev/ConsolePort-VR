@@ -1,5 +1,3 @@
--- A chat send must originate in a user click. Raw gamepad notifications are
--- also used by the typing wheel and do not supply the native chat click.
 local Keyboard, env, db = ConsolePortKeyboard, CPAPI.GetEnv(...)
 if not (CPAPI.IsModernVersion and ChatFrameUtil and ChatFrameUtil.GetActiveWindow) then return end
 
@@ -10,11 +8,31 @@ send:SetText(SEND_MESSAGE or 'Send message')
 send:RegisterForClicks('LeftButtonDown', 'LeftButtonUp', 'MiddleButtonDown', 'MiddleButtonUp')
 send:Hide()
 
-local owner, key, armed
+-- Retail can receive the actual physical gamepad press on the keyboard frame.
+-- A CLICK binding relayed as MiddleButton previously reached SendText and was
+-- denied. Leave channel parsing, links, history and slash commands to the edit box.
 function Keyboard:IsChatField(edit)
-	return edit and edit == ChatFrameUtil.GetActiveWindow() and edit == GetCurrentKeyBoardFocus()
+	return edit and edit == GetCurrentKeyBoardFocus() and edit == ChatFrameUtil.GetActiveWindow()
 end
 
+function Keyboard:SubmitChatInput()
+	local edit = self.focusFrame
+	if not self:IsShown() or not self:IsChatField(edit) then return end
+	CPAPI.JournalCommunication('controller submit requested')
+	edit:OnEnterPressed()
+end
+
+if CPAPI.IsRetailVersion then
+	local function refresh()
+		send:SetShown(Keyboard:IsShown() and not not Keyboard:IsChatField(Keyboard.focusFrame))
+	end
+	send:RegisterForClicks('LeftButtonUp')
+	send:SetScript('OnClick', function() Keyboard:SubmitChatInput() end)
+	hooksecurefunc(Keyboard, 'OnFocusChanged', refresh)
+	return
+end
+
+local owner, key, armed
 local function release()
 	armed = nil
 	if key and not InCombatLockdown() then db.Layers:ReleaseAll(send) end

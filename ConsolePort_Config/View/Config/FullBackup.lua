@@ -361,7 +361,9 @@ function backup.Restore(source)
 		assert(summary,'Migration failed')
 		data=destination
 	end
+	if CPAPI.JournalStage then CPAPI.JournalStage('restoreDomains','requested',foreign and 'migration' or 'same client') end
 	validate(data, before)
+	if CPAPI.JournalStage then CPAPI.JournalStage('restoreDomains','attempt','validated') end
 	if foreign then
 		ConsolePortVRTransferState=ConsolePortVRTransferState or {}
 		ConsolePortVRTransferState.backup=before
@@ -376,6 +378,7 @@ function backup.Restore(source)
 			local restored, reason = pcall(operation[1], unpack(operation, 2))
 			if not restored then failures[#failures + 1] = tostring(reason) end
 		end
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('restoreDomains','rejected',0,#failures,'undo errors') end
 		if CPAPI.JournalFinding then CPAPI.JournalFinding("configuration",#failures>0 and "RESTORE_ROLLBACK_INCOMPLETE" or "RESTORE_ABORTED","Settings restored",tostring(err),"confirmed failure","FullBackup.Restore","error") end
 		error(tostring(err)..(#failures > 0 and ('; rollback failed: '..table.concat(failures, '; ')) or ''))
 	end
@@ -396,6 +399,7 @@ function backup.Restore(source)
 	ConsolePortVRTransferState=ConsolePortVRTransferState or {}
 	ConsolePortVRTransferState.restoreCheck={bindings=checks,partial=skipped and #skipped>0 or false}
 	for name, record in pairs(data.settings) do _G[name] = record.value end
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('restoreDomains','pending',#checks,skipped and #skipped or 0,'changed bindings / skipped') end
 	if CPAPI.JournalState then CPAPI.JournalState('configuration','restoreNativeStage',skipped and #skipped>0 and 'partial; destination bindings preserved' or 'applied before reload') end
 	ReloadUI()
 end

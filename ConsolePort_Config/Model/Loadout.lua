@@ -67,10 +67,12 @@ do local customHeader = ' |TInterface\\Store\\category-icon-featured:18:18:0:0:6
 end
 
 do local primaryHeader = '  |TInterface\\Store\\category-icon-wow:18:18:0:0:64:64:18:46:18:46|t  ' .. PRIMARY;
+	_G[primaryHeader] = primaryHeader;
 	function LoadoutInfo:AddPrimaryBinding(name, bindingID, readonly)
 		self:AddBindingToCategory(name, bindingID, primaryHeader, readonly)
 		self.Custom[bindingID] = name;
-		self.Headers[bindingID] = customHeader;
+		self.Headers[bindingID] = primaryHeader;
+		if CPAPI and CPAPI.JournalReadback then CPAPI.JournalReadback('bindingHeader',self,bindingID,primaryHeader) end
 	end
 end
 

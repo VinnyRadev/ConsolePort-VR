@@ -84,6 +84,133 @@ end)
 -----------------------------------------------------------
 -- Modules
 -----------------------------------------------------------
+-- Recommended Blizzard settings. No work is scheduled on load or after a button returns.
+local function blizzardPreset(restore)
+	local mode = restore and 'restore' or 'apply'
+	local function record(field, value)
+		CPAPI.JournalInterfaceState('BlizzardSettingsPreset', field, value)
+	end
+	local function message(text) print('ConsolePort VR: '..text) end
+	local client = CPAPI.IsCamelotVersion and 'Forever' or CPAPI.IsRetailVersion and 'Retail'
+	if not client or InCombatLockdown() then
+		record(mode, 'blocked'); message('Blizzard settings were left unchanged. Use this option outside combat on a supported client.'); return
+	end
+	local backup = ConsolePortVRBlizzardPresetBackup
+	if backup ~= nil and (type(backup) ~= 'table' or backup.version ~= 1 or backup.client ~= client or type(backup.values) ~= 'table') then
+		record(mode, 'unrecognized backup'); message('The existing Blizzard settings backup could not be read. No settings were changed.'); return
+	end
+	if restore and not backup then record(mode, 'no backup'); message('There is no previous Blizzard settings backup to restore.'); return end
+	local groups = {
+		{'Auto Loot', 'autoLootDefault','1'},
+		{'Press and Hold Casting', 'ActionButtonUseKeyHeldSpell','1'},
+		{'Soft Interact', 'SoftTargetInteract','3'},
+		{'Interactable object icon', 'SoftTargetIconGameObject','1'},
+		{'Always Show Nameplates', 'nameplateShowAll','1'},
+		{'Status text', 'statusTextDisplay','NUMERIC', 'statusText','1'},
+		{'Reduce camera motion', 'CameraKeepCharacterCentered','0', 'CameraReduceUnexpectedMovement','1'},
+		{'Alternate full-screen effects', 'overrideScreenFlash','1'},
+	}
+	if client == 'Retail' then groups[#groups+1] = {'Quest text contrast', 'questTextContrast','4'} end
+	local function plain(v) return not (issecretvalue and issecretvalue(v)) end
+	local function current(k)
+		if not (C_CVar and C_CVar.GetCVarInfo and C_CVar.SetCVar) then return nil,'API unavailable' end
+		local ok,v,_,_,character,locked,_,readonly = pcall(C_CVar.GetCVarInfo,k)
+		if not ok or not plain(v) or type(v) ~= 'string' then return nil,'unavailable' end
+		if not plain(character) or not plain(locked) or not plain(readonly) or character ~= false or locked ~= false or readonly ~= false then return nil,'restricted or incompatible scope' end
+		return v
+	end
+	local function same(a,b)
+		return a ~= nil and b ~= nil and (a == b or (tonumber(a) ~= nil and tonumber(a) == tonumber(b)))
+	end
+	local values = backup and backup.values or {}
+	local plan, issues = {}, {}
+	local function issue(g,reason)
+		issues[#issues+1] = g[1]..' ('..reason..')'
+		record(mode..' '..g[1],reason)
+	end
+	-- Snapshot every participating setting before any native write, including coupled options.
+	for _,g in ipairs(groups) do
+		local saved, reason, hasBackup = {}, nil, false
+		for i=2,#g,2 do if values[g[i]] ~= nil then hasBackup=true end end
+		if not restore or hasBackup then
+			for i=2,#g,2 do
+				local k=g[i]
+				if hasBackup and type(values[k]) ~= 'string' then reason='incomplete backup'; break end
+				saved[k],reason=current(k)
+				if reason then break end
+			end
+			if reason then issue(g,reason) else
+				if not hasBackup then for k,v in pairs(saved) do values[k]=v end end
+				plan[#plan+1]={group=g, before=saved}
+			end
+		end
+	end
+	if #plan>0 and not backup then ConsolePortVRBlizzardPresetBackup={version=1,client=client,values=values} end
+	record(mode,'confirmed request')
+	local function change(g,target)
+		for i=2,#g,2 do
+			local k=g[i]
+			local now,why=current(k)
+			if not now then return false,why end
+			if not same(now,target[k]) then
+				local ok,accepted=pcall(C_CVar.SetCVar,k,target[k])
+				if not ok or accepted==false then return false,'write denied' end
+			end
+		end
+		for i=2,#g,2 do if not same(current(g[i]),target[g[i]]) then return false,'readback mismatch' end end
+		return true
+	end
+	local verified,needsReload=0,false
+	local proxies={SoftTargetInteract='PROXY_ENABLE_INTERACT',SoftTargetIconGameObject='PROXY_INTERACT_ICONS',
+		statusTextDisplay='PROXY_STATUS_TEXT',CameraKeepCharacterCentered='PROXY_SICKNESS',questTextContrast='PROXY_QUEST_TEXT_CONTRAST'}
+	local function reloadFlag(k)
+		local ui=_G.Settings
+		if not (ui and ui.GetSetting and ui.CommitFlag and ui.CommitFlag.UIReload) then return false end
+		local ok,setting=pcall(ui.GetSetting,k)
+		if ok and setting and setting.HasCommitFlag then
+			local read,flag=pcall(setting.HasCommitFlag,setting,ui.CommitFlag.UIReload)
+			return read and flag
+		end
+	end
+	for _,entry in ipairs(plan) do
+		local g,target=entry.group,{}
+		for i=2,#g,2 do target[g[i]]=restore and values[g[i]] or g[i+1] end
+		local ok,reason=change(g,target)
+		if ok then entry.target=target else
+			local reverted=change(g,entry.before)
+			issue(g,reason..(reverted and '; prior values verified' or '; rollback unverified'))
+		end
+	end
+	for _,entry in ipairs(plan) do
+		if entry.target then
+			local g,matched=entry.group,true
+			for i=2,#g,2 do
+				local k=g[i]
+				if not same(current(k),entry.target[k]) then matched=false end
+				if not same(entry.before[k],entry.target[k]) and
+					(reloadFlag(k) or (proxies[k] and reloadFlag(proxies[k]))) then needsReload=true end
+			end
+			if matched then verified=verified+1; record(mode..' '..g[1],'values verified')
+			else issue(g,'final readback mismatch') end
+		end
+	end
+	if needsReload then message('Blizzard marks a changed setting as requiring a UI reload. Reload when convenient.') end
+	if restore and #issues==0 then ConsolePortVRBlizzardPresetBackup=nil end
+	record(mode,#issues==0 and 'readback complete' or 'incomplete')
+	message(('%s: %d Blizzard options verified by readback.'):format(restore and 'Restore' or 'Apply',verified))
+	if #issues>0 then message('Could not complete: '..table.concat(issues,', ')..'.') end
+	if not restore and client=='Forever' then message('Quest text contrast skipped on WoW Forever.') end
+end
+
+local function confirmBlizzardPreset(restore)
+	CPAPI.Popup(restore and 'ConsolePort_RestoreBlizzardSettings' or 'ConsolePort_RecommendedBlizzardSettings', {
+		text = restore and 'Restore the Blizzard settings saved before the preset was applied? This replaces later edits to those settings.'
+			or 'Apply the recommended Blizzard settings? Your previous values will be saved for restoration. Your bindings and layouts will stay unchanged.',
+		button1 = ACCEPT, button2 = CANCEL, hideOnEscape = true,
+		OnAccept = function() blizzardPreset(restore) end,
+	})
+end
+
 Settings:AddProvider(function(AddSetting)
 	local function shortcut(main, head, name, callback)
 		AddSetting(main, head, {
@@ -91,6 +218,8 @@ Settings:AddProvider(function(AddSetting)
 			atlas = 'RedButton-Expand', callback = callback, sort = 1000,
 		})
 	end
+	shortcut('System & Maintenance', 'Blizzard Settings', 'Recommended Blizzard Settings', function() confirmBlizzardPreset(false) end)
+	shortcut('System & Maintenance', 'Blizzard Settings', 'Restore Previous Blizzard Settings', function() confirmBlizzardPreset(true) end)
 	if CPAPI.OpenAdventure then
 		shortcut('Quality of Life','Gameplay Assistance','Adventure dashboard',function()
 			CPAPI.OpenAdventure('Adventure')

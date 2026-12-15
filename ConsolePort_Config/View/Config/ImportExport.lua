@@ -580,20 +580,28 @@ local function fullExport()
 end
 
 local function fullImport()
+	if CPAPI.JournalStage then CPAPI.JournalStage('importPrompt','requested','full restore') end
 	CPAPI.Popup('ConsolePort_FullImport', {
 		text = 'Paste a full ConsolePort VR backup. Same-client restore replaces your settings. Migration from Retail or Forever merges compatible preferences and saves a recovery copy before reloading.';
 		hasEditBox = 1; maxLetters = 0; button1 = 'Restore and reload'; button2 = CANCEL;
 		button3 = ConsolePortVRTransferState and ConsolePortVRTransferState.backup and 'Undo migration' or nil;
 		OnAlt = function()
+			if CPAPI.JournalStage then CPAPI.JournalStage('importPrompt','attempt','undo') end
 			local ok,err=pcall(env.FullBackup.Restore,ConsolePortVRTransferState.backup)
+			if CPAPI.JournalStage then CPAPI.JournalStage('importPrompt',ok and 'pending' or 'rejected','undo') end
 			if not ok then report(err) end
 		end;
 		OnShow = function(popup)
 			local box = popup.editBox or popup:GetEditBox()
 			box:SetText('')
 			box:SetFocus()
+			if CPAPI.JournalReadback then CPAPI.JournalReadback('importFocus',box) end
+		end;
+		OnCancel = function()
+			if CPAPI.JournalStage then CPAPI.JournalStage('importPrompt','cancelled','no apply') end
 		end;
 		OnAccept = function(popup)
+			if CPAPI.JournalStage then CPAPI.JournalStage('importPrompt','attempt','accepted') end
 			local box = popup.editBox or popup:GetEditBox()
 			local ok, err = pcall(function()
 				local text = box:GetText():match('^%s*(.-)%s*$')
@@ -602,6 +610,7 @@ local function fullImport()
 				assert(type(data) == 'table' and data.format == 'ConsolePortFull', 'Invalid full backup.')
 				env.FullBackup.Restore(data)
 			end)
+			if CPAPI.JournalStage then CPAPI.JournalStage('importPrompt',ok and 'pending' or 'rejected','restore') end
 			if not ok then report(err) end
 		end;
 	})
