@@ -58,7 +58,13 @@ function LootButton:OnDragStop()
 end
 
 function LootButton:OnClick()
-	if not env.nativeLootFallback then LootSlot(self:GetID()) end
+	if not env.nativeLootFallback then
+		local slot=self:GetID()
+		if env.ObserveLootClick and CPAPI.JournalStage then
+			if not pcall(env.ObserveLootClick,env,slot) then CPAPI.JournalStage('lootVisit','unverified','manual read unavailable') end
+		end
+		LootSlot(slot)
+	end
 end
 
 function LootButton:OnEnter()
@@ -207,5 +213,6 @@ function LootButton:Update()
 	self.collection = CPAPI.UncollectedLoot(link)
 	local label = self.collection and (' |cff80e8ff[New '..self.collection..']|r') or ''
 	self:SetText(ParseMoney(name)..label)
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('lootLabel',self.Text,self.collection) end
 	self:SetQuestItem(isQuestItem)
 end

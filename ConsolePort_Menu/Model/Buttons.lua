@@ -82,8 +82,7 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 ---------------------------------------------------------------
 	text  = INVENTORY_TOOLTIP;
 	img   = ICON(IsRetailVersion and 'INV_Misc_Bag_29' or 'INV_Misc_Bag_08');
-	ref   = CPAPI.IsCamelotVersion and MainMenuBarBackpackButton;
-	nativeInventory = IsRetailVersion;
+	nativeInventory = IsRetailVersion or CPAPI.IsCamelotVersion;
 	click = IsClassicGameVersion and ToggleAllBags;
 	OnLoad = function(self)
 		self:RegisterEvent('BAG_UPDATE_DELAYED')
@@ -107,8 +106,9 @@ env.Buttons = {}; _ = function(data) tinsert(env.Buttons, data) end;
 --[[ Spec & Talents ]] do _{
 	menuKey = 'spectalents';
 ---------------------------------------------------------------
-	text  = PLAYERSPELLS_BUTTON or TALENTS_BUTTON;
-	ref   = PlayerSpellsMicroButton or TalentMicroButton;
+	text  = TalentMicroButton and TalentMicroButton.talentsOnly and TALENTS_BUTTON or PLAYERSPELLS_BUTTON or TALENTS_BUTTON;
+	ref   = TalentMicroButton and TalentMicroButton.talentsOnly and TalentMicroButton
+		or PlayerSpellsMicroButton or TalentMicroButton;
 	OnLoad = function(self)
 		local iconFile, iconTCoords = CPAPI.GetClassIcon(CPAPI.GetClassFile())
 		self.icon:SetTexture(iconFile)
@@ -318,7 +318,7 @@ _{
 			menuKey   = 'taxi_cancel';
 			text      = TAXI_CANCEL;
 			subtitle  = TAXI_CANCEL_DESCRIPTION;
-			predicate = GenerateFlatClosure(UnitOnTaxi, 'player');
+			predicate = TaxiRequestEarlyLanding and UnitOnTaxi and GenerateFlatClosure(UnitOnTaxi, 'player') or nop;
 			command   = CPAPI.RequestTaxiStop or TaxiRequestEarlyLanding;
 			image     = [[Interface\Vehicles\UI-Vehicles-Button-Exit-Up]];
 		};
@@ -342,7 +342,7 @@ _{
 		{
 			menuKey   = 'binding_name_vehicleexit';
 			text      = BINDING_NAME_VEHICLEEXIT;
-			predicate = CanExitVehicle;
+			predicate = VehicleExit and CanExitVehicle or nop;
 			command   = VehicleExit;
 			image     = [[Interface\Vehicles\UI-Vehicles-Button-Exit-Up]];
 		};
@@ -384,6 +384,8 @@ _{
 	};
 	OnLoad = function(self)
 		CPAPI.RegisterFrameForEvents(self, {
+			'PLAYER_CONTROL_LOST';
+			'PLAYER_CONTROL_GAINED';
 			'HOUSE_PLOT_ENTERED';
 			'HOUSE_PLOT_EXITED';
 			'UNIT_ENTERED_VEHICLE';

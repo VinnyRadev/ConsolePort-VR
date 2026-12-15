@@ -146,6 +146,11 @@ function Auto:ToggleExtraActionButton(enabled)
 		self:RefreshAll()
 		local index=self:SearchActionByAttribute(DEFAULT_SET,'action',slot)
 		CPAPI.JournalAdventure('utility','extraSlotReconciled',index and slot or 'absent')
+		if CPAPI.JournalCheckpoint then
+			local visible=not not index
+			CPAPI.JournalCheckpoint('extraSlot',active and not visible and 'mismatch' or 'observed',not not active,visible,
+				visible and set[index] and set[index].autoassigned and 'automatic' or visible and 'manual' or 'absent')
+		end
 	end
 	self.hasExtraActionButton=not not active
 end

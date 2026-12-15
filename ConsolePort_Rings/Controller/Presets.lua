@@ -261,6 +261,14 @@ local function discoverAddonButtons()
 	wipe(addonButtons)
 	wipe(addonNames)
 	local seen = {}
+	local pins=LibStub('HereBeDragons-Pins-2.0',true)
+	local excluded=0
+	local function isPin(frame)
+		-- DBIcon registration is explicit. Raw minimap children may be pooled map pins.
+		return pins and (pins.minimapPins and pins.minimapPins[frame] or pins.worldmapPins and pins.worldmapPins[frame])
+			or frame.GetMap and frame.GetPosition and frame.SetPosition
+			or frame.frameId and frame.overlayTexture and (frame.data or frame.glowTexture)
+	end
 	local function add(name,button)
 		if type(name)~='string' or not button or button==ConsolePortBugJournalButton or name=='ConsolePortBugJournalButton' or seen[button] or addonButtons[name] or button:IsForbidden()
 			or button:IsProtected() or not button:IsObjectType('Button') or not button:GetScript('OnClick') then return end
@@ -275,10 +283,16 @@ local function discoverAddonButtons()
 	if Minimap then
 		for _,button in ipairs({Minimap:GetChildren()}) do
 			local name=not button:IsForbidden() and button:GetName()
-			if name and not issecurevariable(_G,name) then add(name,button) end
+			if name and not seen[button] and not issecurevariable(_G,name) then
+				if isPin(button) then excluded=excluded+1 else add(name,button) end
+			end
 		end
 	end
 	table.sort(addonNames)
+	if CPAPI and CPAPI.JournalState then
+		CPAPI.JournalState('rings','addonLaunchers',#addonNames)
+		CPAPI.JournalState('rings','mapPinsExcluded',excluded)
+	end
 end
 env.DiscoverAddonButtons = discoverAddonButtons
 local function addons(list)
@@ -485,16 +499,30 @@ local function refresh(key, create)
 	local set = rings[preset.name]
 	local expected = ConsolePortManagedRings[key]
 	if set and not create then
-		if not expected then return false end
-		if #set ~= #expected then detach(key); return false end
+		if not expected then
+			if CPAPI.JournalStage then CPAPI.JournalStage('generate.'..key,'cancelled','manual owner') end
+			return false
+		end
+		if #set ~= #expected then
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('generate.'..key,'cancelled',#expected,#set,'edited length') end
+			detach(key); return false
+		end
 		for i, action in ipairs(set) do
-			if travelIdentity(key, signature(action)) ~= travelIdentity(key, expected[i]) then detach(key); return false end
+			if travelIdentity(key, signature(action)) ~= travelIdentity(key, expected[i]) then
+				if CPAPI.JournalStage then CPAPI.JournalStage('generate.'..key,'cancelled','edited entry') end
+				detach(key); return false
+			end
 		end
 	end
 	if not set and env:GetSet(preset.name, true) then return false end
 	local content, state = {}, {}
-	if preset.build(content) == false then return false end
+	if preset.build(content) == false then
+		if CPAPI.JournalStage then CPAPI.JournalStage('generate.'..key,'unverified','provider unavailable') end
+		return false
+	end
+	local discovered=#content
 	content = positionEntries(key,content,expected and set)
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('generate.'..key,'observed',discovered,#content,#content==0 and 'empty' or 'positioned') end
 	if #content == 0 and not set and key ~= 'addons' and not (key == 'mounts' and db('ringMountFavoritesOnly')) then return false end
 	if not set then
 		local id = env:CreateSet(preset.name, rings)
@@ -518,6 +546,7 @@ local function refresh(key, create)
 	for i, action in ipairs(content) do set[i] = action end
 	ConsolePortManagedRings[key] = state
 	if CPAPI.JournalHealth then CPAPI.JournalHealth.Ring(key,set,state) end
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('commit.'..key,#set==#state and 'confirmed' or 'mismatch',#state,#set,'assigned length') end
 	CPAPI.JournalEvent('rings','generated',key,#state)
 	return true
 end

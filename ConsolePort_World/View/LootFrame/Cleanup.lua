@@ -116,9 +116,9 @@ end
 local function lootFits()
 	local needs, byKey = {}, {}
 	for slot = 1, GetNumLootItems() do
-		if LootSlotHasItem(slot) and GetLootSlotType(slot) == (LOOT_SLOT_ITEM or Enum.LootSlotType.Item) then
+		local _,_,count,_,_,locked = GetLootSlotInfo(slot)
+		if not locked and LootSlotHasItem(slot) and GetLootSlotType(slot) == (LOOT_SLOT_ITEM or Enum.LootSlotType.Item) then
 			local link = GetLootSlotLink(slot)
-			local count = select(3, GetLootSlotInfo(slot))
 			if not link or not count or count < 1 then return nil end
 			local key = stackKey(link)
 			local need = byKey[key]
@@ -202,7 +202,7 @@ local function refresh()
 	if GetCursorInfo() then pending=nil; destroy:Disable(); return end
 	if collecting or env.nativeLootFallback then pane:Hide(); return end
 	local fits = lootFits()
-	if fits==false and env.BagReservation and (activeCleanup or loot.fastLootAttempted or db('smartBagCleanup')) then
+	if fits==false and loot.manualVisit~=true and env.BagReservation and (activeCleanup or loot.fastLootAttempted or db('smartBagCleanup')) then
 		local sent=loot:LootAllItems()
 		if (sent or 0)>0 or not loot:IsShown() then return end
 	end
@@ -223,7 +223,7 @@ local function refresh()
 		local collect = activeCleanup or loot.fastLootAttempted == true or db('smartBagCleanup')
 		activeCleanup = false
 		pane:Hide()
-		if collect then
+		if collect and loot.manualVisit~=true then
 			collecting = true
 			local ok, err = pcall(loot.LootAllItems, loot, true)
 			collecting = false
@@ -345,7 +345,11 @@ pane:SetScript('OnEvent',function(_, event, _, message)
 	if event == 'PLAYER_REGEN_DISABLED' then
 		local closeLoot = pane:IsVisible() and loot:IsShown()
 		pane:Hide()
-		if closeLoot then loot:Close() end
+		if closeLoot then
+			loot.cleanupInterrupted=true
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('lootInterrupt','requested','combat close',nil,'cleanup visible') end
+			loot:Close()
+		end
 		return
 	end
 	if pendingRefresh or (event == 'ITEM_DATA_LOAD_RESULT' and not loot.awaitLootData and not waitingForData and not browsing) then return end

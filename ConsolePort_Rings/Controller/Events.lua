@@ -3,6 +3,9 @@ _ = function(...) CPAPI.Next(db.RunSafe, db, ...) end;
 ---------------------------------------------------------------
 local Events = CPAPI.EventHandler(env.Frame, {
 ---------------------------------------------------------------
+	'EQUIPMENT_SETS_CHANGED';
+	'EQUIPMENT_SWAP_FINISHED';
+	'PLAYER_EQUIPMENT_CHANGED';
 	'ACTIONBAR_SLOT_CHANGED';
 	'BAG_UPDATE_DELAYED';
 	'HOUSE_PLOT_ENTERED';
@@ -19,6 +22,9 @@ local Events = CPAPI.EventHandler(env.Frame, {
 ---------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------
+Events.EQUIPMENT_SETS_CHANGED=Events.EquipmentCatalogueChanged
+Events.EQUIPMENT_SWAP_FINISHED=Events.EquipmentSwapFinished
+Events.PLAYER_EQUIPMENT_CHANGED=Events.EquipmentChanged
 local function reconcileWatchList(self)
 	if self:IsAutoEnabled() then self:RefreshQuestWatchItems() end
 end

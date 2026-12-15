@@ -108,6 +108,7 @@ end
 function Ring:OnDisplay()
 	self:OnStickyIndexChanged()
 	self:RefreshOpeningHighlight()
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('ringOpen',self,self.stickyIndex) end
 end
 
 function Ring:OnStickyIndexChanged()
@@ -188,6 +189,9 @@ function Ring:OnSelection(running)
 		self.ReportData = {};
 	else
 		local selected = self.ReportData
+		if CPAPI.JournalCheckpoint then
+			CPAPI.JournalCheckpoint('ring',selected and selected.index and 'selection observed' or 'no selection','selection',selected and (selected.type or selected.typerelease or selected.typepress),selected and selected.index)
+		end
 		self.ReportData = nil;
 		if selected and selected.ring then
 			if self.smartHintSet then
@@ -208,6 +212,7 @@ end
 
 function Ring:OnSelectionAttributeAdded(attribute, value)
 	if attribute=='index' then
+		if CPAPI.JournalReadback then CPAPI.JournalReadback('ringIndex',self,value) end
 		self:RememberNested(value)
 		if self.smartHintSet then CPAPI.JournalAdventure('smartRing','entrySelected',value) end
 	end

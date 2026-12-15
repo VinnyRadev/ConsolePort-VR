@@ -74,11 +74,29 @@ do	local hooked = setmetatable({}, {__mode = 'k'});
 			Scan:QueueAttributionUpdate()
 		end
 	end
+	local nativeContainers = setmetatable({}, {__mode = 'k'});
+	local observedSetters = {};
+	local function OnNativeUnitChanged(frame)
+		if nativeContainers[frame] then OnUnitChanged(frame, 'unit') end
+	end
 	HookUnitFrame = function(frame)
-		if not hooked[frame] then
-			hooked[frame] = true;
-			frame:HookScript('OnAttributeChanged', OnUnitChanged)
+		if hooked[frame] then return end
+		hooked[frame] = true;
+		-- The raid member button itself owns Blizzard's private-aura container.
+		-- Blizzard requires its attribute handler to be empty before installing its own.
+		local container = ContainerPrivateAuraBehaviorMixin;
+		if container and container.SetPrivateAuraAnchorSettings
+		and frame.SetPrivateAuraAnchorSettings == container.SetPrivateAuraAnchorSettings then
+			nativeContainers[frame] = true;
+			for _, name in ipairs({'CompactUnitFrame_SetUnit', 'CompactUnitFrame_UpdateInVehicle'}) do
+				if not observedSetters[name] and type(_G[name]) == 'function' then
+					hooksecurefunc(name, OnNativeUnitChanged);
+					observedSetters[name] = true;
+				end
+			end
+			return
 		end
+		frame:HookScript('OnAttributeChanged', OnUnitChanged)
 	end
 end
 

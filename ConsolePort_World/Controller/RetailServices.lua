@@ -2,7 +2,7 @@ if not CPAPI.IsRetailVersion and not CPAPI.IsCamelotVersion then return end
 local env, db = CPAPI.GetEnv(...)
 local frame
 local health = CPAPI.JournalHealth
-local function mark(id) if health then health.Attempt(id) end end
+local function mark(id,...) if health then health.Attempt(id,...) end end
 local function enabled(key)
 	return (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures[key]) and db(key)
 end
@@ -38,7 +38,7 @@ local function gossip(completedOnly)
 		for _, quest in ipairs(api.GetActiveQuests() or {}) do
 			if quest.isComplete and quest.questID and not visited[quest.questID] then
 				visited[quest.questID] = true
-				mark('questGossip'); api.SelectActiveQuest(quest.questID)
+				mark('questGossip',quest.questID); api.SelectActiveQuest(quest.questID)
 				return
 			end
 		end
@@ -77,7 +77,7 @@ local function greeting()
 		local _,complete=GetActiveTitle(i)
 		if id and complete and not visited[id] then
 			visited[id]=true
-			mark('questGossip')
+			mark('questGossip',id)
 			return SelectActiveQuest(i)
 		end
 	end
@@ -136,53 +136,187 @@ local function groupSummon()
 end
 
 
-local mailVisit, mailTimer, observedMailButton
+local mailVisit, mailTimer, observedMailButton, observedInbox
+local function mailStatus(phase, detail, count)
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('mailVisit',phase,'eligible deliveries',count,detail) end
+end
 local function closeMail()
-	mailVisit = nil
-	if mailTimer then mailTimer:Cancel(); mailTimer = nil end
+	local visit=mailVisit
+	mailVisit=nil
+	if mailTimer then mailTimer:Cancel(); mailTimer=nil end
+	if not visit then return end
+	local b=visit.owner
+	-- A button already hidden by the gamepad footer gets no second OnHide.
+	if b and b.timeUntilNextRetrieval and b.StopOpening and not b:IsVisible() then b:StopOpening() end
+	if visit.pending or visit.waiting then mailStatus('unverified','visit ended while waiting') end
 end
 
+local function fullBags()
+	return C_Container and C_Container.CalculateTotalNumberOfFreeBagSlots
+		and C_Container.CalculateTotalNumberOfFreeBagSlots()==0
+end
+local function busyMail()
+	return C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending()
+end
+local queueMail
 local function observeMailButton()
-	local button = OpenAllMail
+	local button = InboxFrame and InboxFrame.OpenAllMail or OpenAllMail
 	if button and button ~= observedMailButton and button.StartOpening then
 		observedMailButton = button
 		hooksecurefunc(button, 'StartOpening', function()
-			if mailVisit then mailVisit.started = true; CPAPI.JournalEvent('automation','native mail opening') end
+			if mailVisit then
+				mailVisit.started = true
+				if not mailVisit.dispatch then mailVisit.owner,mailVisit.overflow,mailVisit.pending=nil,nil,nil end
+				CPAPI.JournalEvent('automation','native mail opening')
+			end
 		end)
+		if button.StopOpening then
+			hooksecurefunc(button,'StopOpening',function(self)
+				local v=mailVisit
+				if not v or v.owner~=self then return end
+				v.owner=nil
+				if fullBags() and InboxFrame:IsVisible() then v.overflow=true;queueMail() end
+			end)
+		end
 	end
 	return button
 end
 
-local function queueMail()
-	local visit = mailVisit
-	if not visit or visit.started or mailTimer then return end
-	mailTimer = C_Timer.NewTimer(0.25, function()
-		if mailVisit ~= visit then return end
-		mailTimer = nil
-		if visit.started or InCombatLockdown() or not enabled('retailCollectMail') then return end
-		local button = observeMailButton()
-		if not button or not InboxFrame or not InboxFrame:IsVisible() or GetInboxNumItems() == 0 then return end
-		if not button:IsEnabled() or (C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending()) then return end
-		-- Forever's native gamepad footer calls OnClick while the desktop button is hidden.
-		if button.OnClick then
-			visit.started = true
-			if visit.journalRequested then CPAPI.JournalFinding('automation','MAIL_REPEAT','One automatic open per mailbox visit',true,'confirmed failure','RetailServices.queueMail','warning') end
-			visit.journalRequested=true
-			CPAPI.JournalEvent('automation','mail open requested')
-			mark('mail'); button:OnClick()
+-- Native Open All stops *before* checking money or partial stacks when no
+-- slot is empty. Continue only this visit, one acknowledged pickup at a time.
+local function collectRemainder(v)
+	if not (GetInboxHeaderInfo and GetInboxItem and GetInboxItemLink and ATTACHMENTS_MAX_RECEIVE and TakeInboxMoney and TakeInboxItem) then
+		v.overflow=nil
+		return mailStatus('unverified','attachment API unavailable')
+	end
+	local reserve, index, slot, kind, amount, remaining
+	local pending=v.pending
+	local function consider(i,j,key,link,count)
+		if pending and key==pending.key then remaining=(remaining or 0)+1 end
+		if key==kind then amount=amount+1;return end
+		if kind or v.skipped[key] then return end
+		if j>0 then
+			if not link or not env.BagReservation then return end
+			reserve=reserve or env:BagReservation()
+			if not reserve(link,count,true) then return end
 		end
-	end)
+		index,slot,kind,amount=i,j,key,1
+	end
+	for i=GetInboxNumItems(),1,-1 do
+		local _,_,_,_,money,cod,_,items,_,_,_,_,gm=GetInboxHeaderInfo(i)
+		if not gm and cod==0 then
+			if money and money>0 then consider(i,0,'gold'..money) end
+			if items and items>0 then
+				for j=1,ATTACHMENTS_MAX_RECEIVE do
+					local _,id,_,count,_,_,currency=GetInboxItem(i,j)
+					if id and count and not currency then
+						consider(i,j,id..':'..count,GetInboxItemLink(i,j),count)
+					end
+				end
+			end
+		end
+	end
+	if pending then
+		if (remaining or 0)>=pending.amount then
+			if not pending.failed and GetTime()<pending.deadline then
+				-- Wait for an inbox change or a single deadline, never repeat a pickup.
+				v.awaiting=true
+				return queueMail()
+			end
+			v.skipped[pending.key]=true
+			v.pending,v.awaiting=nil,nil
+			mailStatus('incomplete',pending.failed and 'pickup rejected' or 'pickup unchanged',remaining)
+			return queueMail()
+		end
+		v.pending,v.awaiting=nil,nil
+		mailStatus('observed','attachment or money removed',remaining or 0)
+	end
+	if not index then v.overflow=nil;return end
+	v.pending={key=kind,amount=amount,deadline=GetTime()+3}
+	mailStatus('requested',slot==0 and 'money' or 'fitting stack',amount)
+	if slot==0 then TakeInboxMoney(index) else TakeInboxItem(index,slot) end
+	queueMail()
 end
 
-local observedInbox
+local function processMail(v)
+	if mailVisit~=v then return end
+	mailTimer=nil
+	if InCombatLockdown() or not enabled('retailCollectMail') or not InboxFrame or not InboxFrame:IsVisible() then return end
+	if busyMail() then
+		-- An inbox event wakes us. Do not retry an outstanding command.
+		v.waiting=true;mailStatus('waiting','native command pending');return
+	end
+	v.waiting=nil
+	if v.overflow then return collectRemainder(v) end
+	if v.started then
+		local b=v.owner
+		if not b or not b.timeUntilNextRetrieval or b:IsVisible() then return end
+		-- Forever hides this button in gamepad mode. Its OnUpdate no longer
+		-- runs. Advance the same native state machine after its own delay.
+		if b.timeUntilNextRetrieval>0 and b.OnUpdate then
+			v.steps=(v.steps or 0)+1
+			if v.steps>v.initial*(ATTACHMENTS_MAX_RECEIVE+1) then
+				v.owner=nil
+				b:StopOpening()
+				mailStatus('incomplete','native retrieval did not settle')
+				return
+			end
+			b:OnUpdate(b.timeUntilNextRetrieval)
+			queueMail()
+		end
+		return
+	end
+	local button=observeMailButton()
+	if GetInboxNumItems()==0 then return mailStatus('waiting','empty or loading') end
+	if not button or not button.OnClick then return mailStatus('incomplete','native Open All absent') end
+	if not button:IsEnabled() then mailStatus('waiting','native button busy');return end
+	if v.journalRequested then
+		CPAPI.JournalFinding('automation','MAIL_REPEAT','One automatic open per mailbox visit',true,'confirmed failure','RetailServices.queueMail','warning')
+		return
+	end
+	v.journalRequested=true
+	v.started,v.dispatch,v.owner=true,true,button
+	v.initial=GetInboxNumItems()
+	v.remaining=v.initial -- The safety budget uses the entire visit, even as mail disappears.
+	CPAPI.JournalEvent('automation','mail open requested')
+	mailStatus('requested','native Open All',v.initial)
+	mark('mail');button:OnClick()
+	v.dispatch=nil
+	queueMail()
+end
+queueMail=function()
+	local v=mailVisit
+	if not v or mailTimer then return end
+	local delay=0.25
+	if v.awaiting and v.pending then delay=math.max(delay,v.pending.deadline-GetTime()) end
+	if v.started and not v.overflow then
+		local b=v.owner
+		if not b or not b.timeUntilNextRetrieval or b:IsVisible() or not b.OnUpdate then return end
+		delay=math.max(delay,b.timeUntilNextRetrieval)
+	end
+	mailTimer=C_Timer.NewTimer(delay,function() processMail(v) end)
+end
+local function mailUpdated()
+	local v=mailVisit
+	if v and v.awaiting then
+		v.awaiting=nil
+		if mailTimer then mailTimer:Cancel();mailTimer=nil end
+	end
+	if v and v.initial and not busyMail() then
+		local count=GetInboxNumItems()
+		if count<v.remaining then mailStatus('observed','inbox count decreased',count);v.remaining=count end
+	end
+	queueMail()
+end
 local function onMailboxOpen()
 	if mailVisit or not enabled('retailCollectMail') then return end
-	mailVisit = {}
+	mailVisit = {skipped={}}
 	if InboxFrame and observedInbox ~= InboxFrame then
 		observedInbox = InboxFrame
 		InboxFrame:HookScript('OnShow', queueMail)
 	end
 	observeMailButton()
+	mailStatus('opportunity','mailbox opened')
 	queueMail()
 end
 
@@ -244,7 +378,7 @@ local function checkAccountBank()
 		local entry = queue[index]
 		if not entry then return end
 		if eligibleWarbound(entry.bag,entry.slot) == entry.guid then
-			mark('depositWarbound'); C_Container.UseContainerItem(entry.bag,entry.slot,nil,Enum.BankType.Account,false)
+			mark('depositWarbound',entry.bag,entry.slot,entry.guid); C_Container.UseContainerItem(entry.bag,entry.slot,nil,Enum.BankType.Account,false)
 		end
 		if queue[index+1] then C_Timer.After(0.2,moveNext) end
 	end
@@ -297,6 +431,7 @@ local function updateTalkingHead()
 		head:SetAlpha(0)
 		hideHeadPart(head.MainFrame and head.MainFrame.Model)
 		hideHeadPart(head.PortraitFrame)
+		if CPAPI.JournalReadback then CPAPI.JournalReadback('talkingHead',head,0,false) end
 	else
 		for part in pairs(hiddenHeadParts) do
 			part:Show()
@@ -304,6 +439,7 @@ local function updateTalkingHead()
 		end
 		if headAlpha ~= nil then
 			head:SetAlpha(headAlpha)
+			if CPAPI.JournalReadback then CPAPI.JournalReadback('talkingHead',head,headAlpha,true) end
 			headAlpha = nil
 		end
 	end
@@ -323,11 +459,19 @@ local function visiblePopup(which, expectedData)
 	return dialog
 end
 
-local function popupButton(which, expectedData, expectedFrame)
+local function popupButton(which, expectedData, expectedFrame, shareID)
 	local dialog = visiblePopup(which, expectedData)
-	if not dialog or (expectedFrame and dialog ~= expectedFrame) then return end
+	if not dialog or (expectedFrame and dialog ~= expectedFrame) then
+		if shareID and CPAPI.JournalStage then CPAPI.JournalStage('service.questShare','unverified','no matching dialog') end
+		return
+	end
 	local button = dialog.GetButton1 and dialog:GetButton1() or dialog.button1
-	if button and button:IsEnabled() and not button:IsProtected() then button:Click() end
+	if button and button:IsEnabled() and not button:IsProtected() then
+		if shareID then mark('questShare',shareID) end
+		button:Click()
+	elseif shareID and CPAPI.JournalStage then
+		CPAPI.JournalStage('service.questShare','restricted','missing, disabled or protected accept')
+	end
 end
 
 local questOffer
@@ -335,13 +479,15 @@ local function acceptSharedQuest(sender, _, questID)
 	questOffer = nil
 	if InCombatLockdown() or type(sender) ~= 'string' or type(questID) ~= 'number' or (not UnitInParty(sender) and not UnitInRaid(sender))
 		or IsShiftKeyDown() then return end
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('service.questShare','eligible',questID,true,'group request') end
 	local offer = {}
 	questOffer = offer
 	RunNextFrame(function()
 		if questOffer ~= offer then return end
 		questOffer = nil
 		if enabled('retailShareAccept') and not InCombatLockdown() and not IsShiftKeyDown()
-			and (UnitInParty(sender) or UnitInRaid(sender)) then popupButton('QUEST_ACCEPT') end
+			and (UnitInParty(sender) or UnitInRaid(sender)) then popupButton('QUEST_ACCEPT',nil,nil,questID)
+		elseif CPAPI.JournalStage then CPAPI.JournalStage('service.questShare','cancelled','conditions changed') end
 	end)
 end
 
@@ -380,7 +526,10 @@ end
 local submittedQuest
 local function rewardQuest()
 	local choices=GetNumQuestChoices()
-	if not safeQuest() or not choices or choices>1 or IsShiftKeyDown() then return end
+	if not safeQuest() or not choices or choices>1 or IsShiftKeyDown() then
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('service.quest','cancelled',1,choices,'manual reward, cost or modifier') end
+		return
+	end
 	local id=GetQuestID()
 	if not id or id<=0 or submittedQuest==id then return end
 	submittedQuest=id
@@ -391,9 +540,12 @@ local actions = {
 	CONFIRM_SUMMON = groupSummon,
 	TALKINGHEAD_REQUESTED = hideTalkingHead,
 	MAIL_SHOW = onMailboxOpen,
-	MAIL_INBOX_UPDATE = function() queueMail() end,
-	MAIL_SUCCESS = function() queueMail() end,
-	MAIL_FAILED = function() queueMail() end,
+	MAIL_INBOX_UPDATE = mailUpdated,
+	MAIL_SUCCESS = mailUpdated,
+	MAIL_FAILED = function()
+		if mailVisit and mailVisit.pending then mailVisit.pending.failed=true end
+		mailUpdated()
+	end,
 	PLAYER_REGEN_ENABLED = function() queueMail() end,
 	MAIL_CLOSED = closeMail,
 	BANK_TABS_CHANGED = function() if bankOpen then RunNextFrame(checkAccountBank) end end,
@@ -431,6 +583,15 @@ local settings = {
 	retailQuestTurnIn = {'GOSSIP_SHOW','QUEST_GREETING','QUEST_PROGRESS','QUEST_COMPLETE','QUEST_FINISHED','QUEST_TURNED_IN'}, retailSingleGossip = {'GOSSIP_SHOW'},
 	retailResurrect = {'RESURRECT_REQUEST'},
 }
+if CPAPI.IsEventValid and CPAPI.IsEventValid('MAIL_OPEN_ALL_CANCELED') then
+	table.insert(settings.retailCollectMail,'MAIL_OPEN_ALL_CANCELED')
+	actions.MAIL_OPEN_ALL_CANCELED = function()
+		if mailVisit then
+			mailVisit.owner,mailVisit.overflow,mailVisit.pending=nil,nil,nil
+			mailStatus('cancelled','native cancellation')
+		end
+	end
+end
 if RetrieveCorpse and CPAPI.IsEventValid('CORPSE_IN_RANGE') then
 	table.insert(settings.retailResurrect,'CORPSE_IN_RANGE')
 	actions.CORPSE_IN_RANGE=function() resurrect(true) end

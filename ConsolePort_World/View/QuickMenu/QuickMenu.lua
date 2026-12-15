@@ -45,7 +45,7 @@ function QMenuRow:Layout()
 	end
 end
 
-function QMenuRow:LayoutItems()
+function QMenuRow:LayoutItems(assigned)
 	local point       = self:GetAttribute('point') or 'TOPLEFT';
 	local xOffset     = tonumber(self:GetAttribute('xOffset')) or 0;
 	local yOffset     = tonumber(self:GetAttribute('yOffset')) or 0;
@@ -82,6 +82,7 @@ function QMenuRow:LayoutItems()
 			end
 		end
 	end
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('quickPool',pool,(assigned or 0)+#btns) end
 	return btns;
 end
 

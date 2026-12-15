@@ -353,6 +353,7 @@ db:RegisterSafeCallbacks(Cursor.OnDataLoaded, Cursor,
 function Cursor:OnHide()
 	self.unit, self.isCasting, self.isChanneling, self.resetPortrait = nil, nil, nil, nil;
 	self:UnregisterEvent('UNIT_HEALTH')
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('raidOwner',self,false) end
 	self:HideCastingInfo()
 	self.LineSheen:Hide()
 	for _, event in ipairs(self.PlayerEvents) do self:UnregisterEvent(event) end
@@ -449,6 +450,7 @@ do 	local IsSpellHarmful, IsSpellHelpful = C_Spell.IsSpellHarmful, C_Spell.IsSpe
 		self.UnitPortrait:SetPortrait(unit)
 		if unit then
 			self:RegisterUnitEvent('UNIT_HEALTH', unit)
+			if CPAPI.JournalReadback then CPAPI.JournalReadback('raidOwner',self,true) end
 		else
 			self:UnregisterEvent('UNIT_HEALTH')
 		end

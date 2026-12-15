@@ -45,6 +45,7 @@ ConsolePort:AddVariables({
 		list = LOOT;
 	};
 	_('Quality of Life', SETTING_GROUP_GAMEPLAY);
+	autoThank = _{Data.Bool(false); name='Automatic Thank You Emote'; desc='Use /thank for identifiable players who buff you while solo. Once per player every five minutes during this session.'; hide=not (C_ChatInfo and C_ChatInfo.PerformEmote and C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID and UnitGUID and UnitIsPlayer and UnitIsFriend and UnitCanAssist and UnitName and IsPlayerInWorld and IsInGroup and IsInRaid and C_Timer and C_Timer.NewTimer); };
 	filterPublicChat = _{Data.Bool(true); name='Filter repetitive public chat'; desc='Suppress repeated public messages from the same sender. Group, guild and private messages are preserved.'; };
 	retailCollectMail = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailCollectMail)); name = 'Open all mail on mailbox visit'; desc = 'Starts Blizzard’s Open All when the inbox is ready.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailCollectMail); };
 	retailDepositWarbound = _{Data.Bool(true); name = 'Deposit Warbound items in Warband Bank'; desc = 'Move eligible carried Warbound items when opening the Warband Bank. Hold Shift to skip this visit.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailDepositWarbound); };

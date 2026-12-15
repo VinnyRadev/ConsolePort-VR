@@ -2,10 +2,10 @@ local env, db = CPAPI.GetEnv(...);
 local Fader = db.Alpha.Fader;
 local TempAbility = Mixin(CPAPI.EventHandler(ConsolePortTempAbilityFrame, {
 	'UPDATE_BONUS_ACTIONBAR';
-	CPAPI.IsRetailVersion and 'UPDATE_OVERRIDE_ACTIONBAR';
-	CPAPI.IsRetailVersion and 'UPDATE_VEHICLE_ACTIONBAR';
-	CPAPI.IsRetailVersion and 'UPDATE_SHAPESHIFT_FORM';
-	CPAPI.IsRetailVersion and 'UPDATE_EXTRA_ACTIONBAR';
+	CPAPI.IsModernVersion and 'UPDATE_OVERRIDE_ACTIONBAR';
+	CPAPI.IsModernVersion and 'UPDATE_VEHICLE_ACTIONBAR';
+	CPAPI.IsModernVersion and 'UPDATE_SHAPESHIFT_FORM';
+	CPAPI.IsModernVersion and 'UPDATE_EXTRA_ACTIONBAR';
 }), CPFocusPoolMixin)
 
 ---------------------------------------------------------------
@@ -13,7 +13,9 @@ local TempAbility = Mixin(CPAPI.EventHandler(ConsolePortTempAbilityFrame, {
 ---------------------------------------------------------------
 local Ability = {};
 local function slotSpell(slot)
-	local kind, id = CPAPI.Scrub(GetActionInfo(slot))
+	local actionInfo=GetActionInfo or C_ActionBar and C_ActionBar.GetActionInfo
+	if not actionInfo then return end
+	local kind, id = CPAPI.Scrub(actionInfo(slot))
 	if kind == 'spell' and type(id) == 'number' and id > 0 then return id end
 end
 
@@ -29,7 +31,8 @@ function Ability:Update()
 	self.tooltip:SetSpellByID(self:GetID())
 	self.tooltip.NineSlice:Hide()
 
-	local slots = C_ActionBar.FindSpellActionButtons(self:GetID())
+	local find=C_ActionBar and C_ActionBar.FindSpellActionButtons
+	local slots = find and find(self:GetID())
 	if (not slots or not next(slots)) and self.actionID and slotSpell(self.actionID) == self:GetID() then
 		slots = {self.actionID}
 	end
@@ -37,7 +40,7 @@ function Ability:Update()
 	for _, slot in ipairs(slots or {}) do
 		local base = page and slot - (page - 1) * NUM_ACTIONBAR_BUTTONS
 		local binding = db.Actionbar.Action[base and base > 0 and base <= NUM_ACTIONBAR_BUTTONS and base or slot];
-		local direct = base and CPAPI.VehicleAbilityKeys and CPAPI.VehicleAbilityKeys[base]
+		local direct = CPAPI.IsRetailVersion and base and base>0 and base<=NUM_ACTIONBAR_BUTTONS and CPAPI.VehicleAbilityKeys and CPAPI.VehicleAbilityKeys[base]
 		local slug = direct and db.Hotkeys:GetButtonSlugForChord(direct) or binding and db.Hotkeys:GetButtonSlugForBinding(binding)
 		if direct and not slug then
 			CPAPI.JournalFinding('vehicle','MISSING_TEMP_HINT','Controller hint for configured temporary ability',base,
@@ -91,7 +94,8 @@ end
 -- Events
 ---------------------------------------------------------------
 function TempAbility:UPDATE_EXTRA_ACTIONBAR()
-	if (C_ActionBar.HasExtraActionBar or HasExtraActionBar)() then
+	local extra=C_ActionBar and C_ActionBar.HasExtraActionBar or HasExtraActionBar
+	if extra and extra() then
 		local actionID = CPAPI.ExtraActionButtonID;
 		local spellID  = slotSpell(actionID)
 		if spellID then
@@ -161,10 +165,6 @@ function TempAbility:OnHide()
 end
 
 function TempAbility:OnDataLoaded()
-	if CPAPI.IsCamelotVersion then
-		self:UnregisterAllEvents()
-		return CPAPI.BurnAfterReading;
-	end
 	CPFocusPoolMixin.OnLoad(self)
 	self:CreateFramePool('Button', 'CPWorldButtonTemplate', Ability)
 	self:SetScript('OnHide', self.OnHide)
@@ -173,10 +173,12 @@ function TempAbility:OnDataLoaded()
 
 	self.Header:SetDurationMultiplier(.5)
 	self:RegisterUnitEvent('UNIT_ENTERED_VEHICLE', 'player')
-	if CPAPI.IsRetailVersion then
-		self:RegisterEvent('ACTIONBAR_SLOT_CHANGED')
-		self:RegisterEvent('PLAYER_ENTERING_WORLD')
-		self:RegisterEvent('UPDATE_POSSESS_BAR')
+	if CPAPI.IsModernVersion then
+		CPAPI.RegisterFrameForEvents(self,{'ACTIONBAR_SLOT_CHANGED','PLAYER_ENTERING_WORLD','UPDATE_POSSESS_BAR'})
+		if CPAPI.JournalCheckpoint then
+			local registered=self:IsEventRegistered('ACTIONBAR_SLOT_CHANGED')
+			CPAPI.JournalCheckpoint('briefingRegistration',registered and 'registered' or 'incomplete','late slots',registered,db('showAbilityBriefing'))
+		end
 		self:UPDATE_BONUS_ACTIONBAR()
 		self:UPDATE_EXTRA_ACTIONBAR()
 	end
@@ -279,6 +281,10 @@ function TempAbility:UpdateItems()
 	local numActive = self:GetNumActive()
 	self.Header.Text:SetText(numActive > 1 and ABILITIES or LEVEL_UP_ABILITY)
 	Fader.Toggle(self, 0.1, true)
+	if CPAPI.JournalCheckpoint then
+		CPAPI.JournalCheckpoint('briefing',self:IsShown() and numActive==#self.activeSpells and 'frame observed' or 'unverified',
+			#self.activeSpells,numActive,self:IsShown())
+	end
 end
 
 env:RegisterCallback('QMenu.Show', function(self, isVisible)

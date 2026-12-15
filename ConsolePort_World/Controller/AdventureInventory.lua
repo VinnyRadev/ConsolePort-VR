@@ -46,10 +46,12 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.Too
 		local _,_,_,loc=C_Item.GetItemInfoInstant(link)
 		local hint=loc and upgrade(link,loc)
 		if hint then
+			local before=CPAPI.JournalReadback and CPAPI.JournalReadback('upgradeBefore',tip)
 			tip:AddLine(hint,.45,.9,.65)
 			local track=C_Item.GetItemUpgradeInfo and C_Item.GetItemUpgradeInfo(link)
 			if track and track.trackString then tip:AddLine(track.trackString..' '..track.currentLevel..'/'..track.maxLevel) end
 			log('upgrades','comparisonDisplayed')
+			if CPAPI.JournalReadback then CPAPI.JournalReadback('upgradeLine',tip,before) end
 		end
 	end)
 end

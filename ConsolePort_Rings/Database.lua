@@ -142,7 +142,7 @@ function env:GetAvailableSets(skipValidation)
 				or entry.addonOverflow and #env.AddonNames>12
 				or not entry.addonButton and not entry.addonOverflow then visible[#visible+1]=entry end
 		end
-		if #env.AddonNames==0 or #visible==0 then sets.Addons=nil
+		if #visible==0 then sets.Addons=nil
 		elseif #visible~=#addons then visible[0]=addons[0];sets.Addons=visible end
 	end
 	if not sets.Addons and sets.Smart then

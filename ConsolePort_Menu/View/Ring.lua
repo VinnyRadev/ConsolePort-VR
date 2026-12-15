@@ -313,7 +313,7 @@ Selector:HookScript('OnShow', GenerateClosure(ConsolePort.SetCursorObstructor, C
 Selector:HookScript('OnHide', GenerateClosure(ConsolePort.SetCursorObstructor, ConsolePort, Selector, false))
 
 local inventoryBinding
-if CPAPI.IsRetailVersion then
+if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
 	inventoryBinding = CreateFrame('Frame', nil, Selector, 'SecureHandlerStateTemplate')
 	SecureHandlerWrapScript(inventoryBinding, 'OnHide', inventoryBinding, 'self:ClearBindings()')
 	inventoryBinding:HookScript('OnHide', function(frame) frame.bound, frame.proxyClick = nil, nil end)
@@ -321,9 +321,11 @@ if CPAPI.IsRetailVersion then
 		Selector:UpdateInventoryBinding(Selector:GetFocusWidget())
 	end)
 	RegisterStateDriver(inventoryBinding, 'visibility', '[combat] hide; show')
-	ConsolePortMenuInventoryButton:HookScript('PreClick', function() inventoryBinding.proxyClick = true end)
-	ConsolePortMenuInventoryButton:HookScript('PostClick', function() inventoryBinding.proxyClick = false end)
+	ConsolePortMenuInventoryButton:HookScript('PreClick', function() inventoryBinding.proxyClick = true; CPAPI.MenuInventoryProxyActive = true end)
+	ConsolePortMenuInventoryButton:HookScript('PostClick', function() inventoryBinding.proxyClick = false; CPAPI.MenuInventoryProxyActive = nil end)
 	hooksecurefunc('ToggleAllBags', function()
+		CPAPI.LastMenuBagToggle = { at = GetTime(), proxy = not not inventoryBinding.proxyClick }
+
 		-- Observed call path only. A toggle may close the bags.
 		CPAPI.JournalAdventure('bagToggle',inventoryBinding.proxyClick and 'menuProxy' or
 			inventoryBinding.bound and Selector:IsShown() and 'menuBindingActive' or 'otherToggle')
@@ -333,6 +335,9 @@ if CPAPI.IsRetailVersion then
 			if chosen and chosen.nativeInventory then
 				Selector:Run('self::SaveStickyIndex(%d)',chosen:GetID())
 				CPAPI.JournalAdventure('menuRing','nativeBagToggleObserved',chosen.menuKey)
+				if CPAPI.JournalCheckpoint and IsBagOpen then
+					CPAPI.JournalCheckpoint('menuBags','observed','bag state after toggle',IsBagOpen(0) and 'open' or 'closed')
+				end
 			end
 			Selector:Run([[ self::ClearAndHide(false) ]])
 		end
@@ -373,7 +378,7 @@ function Selector:ShowOpeningSelection(index,close)
 	if selected then CPAPI.JournalAdventure('menuRing',self:GetFocusWidget()==selected and 'focusRestored' or 'focusUnverified',selected.menuKey) end
 end
 
-local panels={character='CharacterFrame',spectalents='PlayerSpellsFrame',collections='CollectionsJournal',achievements='AchievementFrame',finder='PVEFrame',calendar='CalendarFrame',worldmap='WorldMapFrame'}
+local panels={character='CharacterFrame',spectalents='PlayerSpellsFrame',spellbook='PlayerSpellsFrame',collections='CollectionsJournal',achievements='AchievementFrame',finder='PVEFrame',calendar='CalendarFrame',worldmap='WorldMapFrame'}
 function Selector:ObserveMenuDispatch(index,remembered)
 	local key=env.Buttons[index].menuKey
 	local widget=self:GetObjectByIndex(index)
@@ -382,10 +387,24 @@ function Selector:ObserveMenuDispatch(index,remembered)
 	end
 	CPAPI.JournalAdventure('menuRing',remembered and 'rememberedDispatch' or 'aimedDispatch',key)
 	local panel=panels[key]
+	if key=='finder' and CPAPI.IsCamelotVersion and LFDMicroButton and LFDMicroButton.IsVanillaStyleGroupFinder
+		and LFDMicroButton:IsVanillaStyleGroupFinder() then panel='LFGParentFrame' end
 	if not panel then return end
 	local before=_G[panel] and _G[panel]:IsShown() or false
+	local tabs=panel=='PlayerSpellsFrame' and PlayerSpellsUtil and PlayerSpellsUtil.FrameTabs
+	local tab=tabs and (key=='spellbook' and tabs.SpellBook or tabs.ClassTalents)
+	local function selected()
+		return tab and PlayerSpellsFrame and PlayerSpellsFrame.IsFrameTabActive and PlayerSpellsFrame:IsFrameTabActive(tab)
+	end
+	local wasActive=before and selected()
 	RunNextFrame(function()
 		local after=_G[panel] and _G[panel]:IsShown() or false
+		if tab then
+			local observed=after and selected() and 'selected' or after and 'different tab' or 'closed'
+			local expected=wasActive and 'closed' or 'selected'
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('menuTab',expected==observed and 'observed' or 'mismatch',expected,observed,key) end
+			return CPAPI.JournalAdventure('menuRing',expected==observed and 'tabObserved' or 'tabUnconfirmed',key)
+		end
 		CPAPI.JournalAdventure('menuRing',after~=before and 'panelVisibilityChanged' or 'outcomeUnverified',key)
 	end)
 end

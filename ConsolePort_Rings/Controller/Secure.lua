@@ -52,6 +52,10 @@ Secure:CreateEnvironment({
 			self:GetFrameRef(tostring(i)):Hide()
 		end
 		self:SetAttribute('size', numActive)
+		if set:sub(1,5)=='~gear' then
+			self:::ShowSetChecks(set,INFO.acceptIndex)
+			self:SetAttribute('removeButtonBlocked',true)
+		end
 		if set=='Addons' then
 			local name=self:GetName()
 			layers::Claim(name,'MODAL','PAD1','click',name,'AddonPrimary')
@@ -75,8 +79,14 @@ Secure:CreateEnvironment({
 		self:::OnSelectionAttributeAdded('index', index)
 
 		local slot = RING[index];
-		if INFO and self:GetAttribute('state')~='Smart' and not (slot.ring and self:GetAttribute('state'):sub(1,5)=='~toys') then INFO.acceptIndex=index end
-		if slot.type=='toy' and self:GetAttribute('state'):sub(1,5)=='~toys' then self:::ObserveToy(slot.toy) end
+		if INFO and self:GetAttribute('state')~='Smart' and not (slot.ring and (self:GetAttribute('state'):sub(1,5)=='~toys' or self:GetAttribute('state'):sub(1,5)=='~gear')) then INFO.acceptIndex=index end
+		if slot.type=='toy' then self:::ObserveToy(slot.toy) end
+		if slot.gearID then
+			self:SetAttribute('gearStart',self:GetAttribute('state'))
+			self:::EquipSavedSet(slot.gearID)
+			self:::OnSelection(false)
+			return false
+		end
 		if slot.outfit then
 			self:SetAttribute('wardrobeStart',self:GetAttribute('state'))
 			local blocked=SecureCmdOptionParse('[combat] 1')~=nil
@@ -142,6 +152,8 @@ Secure:CreateEnvironment({
 		local set = tostring(...)
 		if set=='~Wardrobe' then set=self:GetAttribute('wardrobeStart') end
 		if set=='~Toys' then set=self:GetAttribute('toyStart') end
+		if set=='~Equipment' then set=self:GetAttribute('gearStart') end
+		local gear=set and set:sub(1,5)=='~gear'
 		local toys=set and set:sub(1,5)=='~toys'
 		local wardrobe=set and set:sub(1,9)=='~wardrobe'
 		local emotes = set == '~ContextEmotes'
@@ -161,7 +173,7 @@ Secure:CreateEnvironment({
 		self::DrawSelectedRing(set)
 		self:SetAttribute(trigger, nil)
 		if set ~= 'Addons' then
-			if not wardrobe and not toys and not emotes and set ~= '~Consumables' and set ~= '~Communication' then self::SetRemoveBinding(true) end
+			if not gear and not wardrobe and not toys and not emotes and set ~= '~Consumables' and set ~= '~Communication' then self::SetRemoveBinding(true) end
 			self::SetAcceptBinding(true, 'NestedAccept')
 		end
 		SWAP.smart = fromSmart
@@ -173,10 +185,10 @@ Secure:CreateEnvironment({
 			self:::OnNestedStickChanged(stick)
 		end
 		self:::OnStickyIndexChanged()
-		self:::PresentSecondary()
+		if not gear or self:IsShown() then self:::PresentSecondary() end
 		if wardrobe then self:::ObserveWardrobePage(set) end
 		if toys then self:SetAttribute('toyStart',set);self:::ObserveToyPage(set) end
-		self:::ShowSmartGuidance(fromSmart and set)
+		self:::ShowSmartGuidance((fromSmart or gear) and set)
 		return true
 	]]):format(env.Attributes.TriggerButton, env.Attributes.PressAndHold);
 	GetContextAttribute = [[
@@ -313,6 +325,7 @@ Secure:CreateEnvironment({
 	]];
 	ResetSession = [[
 		self:::ShowSmartGuidance(nil)
+		if SWAP.state and SWAP.state:sub(1,5)=='~gear' then self:::ShowSetChecks(nil) end
 		self::ClearContext()
 		layers::ReleaseAll(self:GetName())
 		LAST, RING, INFO = nil, nil, nil
@@ -335,7 +348,7 @@ Secure:CreateEnvironment({
 			return
 		end
 		local aimed=index
-		local smartAccept=explicit and (LAST=='Smart' or SWAP.smart)
+		local smartAccept=explicit and (LAST=='Smart' or SWAP.smart or LAST=='~Equipment')
 		if stickySelect and not SWAP.state then
 			index = self::InjectStickyIndex(index)
 		end
@@ -390,6 +403,17 @@ Secure:CreateEnvironment({
 		end
 		if button == 'Smart' and LAST == 'Smart' and self:IsShown() then
 			if not down then self::Disable() end
+			return
+		end
+		if button=='~Equipment' then
+			if down then return end
+			if self:IsShown() and LAST=='~Equipment' then self::Disable();return end
+			self::ResetSession()
+			LAST=button
+			self:::OnSelection(true)
+			local switched=self::SwitchRing(button)
+			self:::OnSelection(false)
+			if switched then self:Show() else self::Disable();self:::EmptyEquipmentRing() end
 			return
 		end
 		if button == 'SmartAccept' then
@@ -529,6 +553,9 @@ if ConsolePortContextEmotes then
 	Secure:Hook(ConsolePortContextEmotes,'OnClick',[[control::Main('ContextEmotes',false)]])
 end
 
+if ConsolePortEquipmentSetRing and env.EquipmentSets then
+	Secure:Hook(ConsolePortEquipmentSetRing,'OnClick',[[control::Main('~Equipment',false)]])
+end
 if ConsolePortCommunicationRing then
 	Secure:Hook(ConsolePortCommunicationRing,'OnClick',[[control::Main('~Communication',false)]])
 end
@@ -634,13 +661,14 @@ local function smartView(set,communication)
 	local function add(action,original)
 		entries[#entries+1]={action=action,original=original,rank=orderRank[tostring(action.ring)] or 13,sequence=#entries+1}
 	end
-	for i,action in ipairs(set) do add(action,i) end
+	for i,action in ipairs(set) do if action.ring~='~Equipment' then add(action,i) end end
 	local function generated(id) add(env.SecureHandlerMap.ring(id)) end
 	if env.Wardrobe and #env.Wardrobe.pages>0 then generated('~Wardrobe') end
 	if env.Toys and #env.Toys.pages>0 then generated('~Toys') end
 	if env.Consumables and #env.Consumables>0 then generated('~Consumables') end
 	if ConsolePortContextEmotes then generated('~ContextEmotes') end
 	if #communication>0 then generated('~Communication') end
+	if env.EquipmentSets and #env.EquipmentSets.pages>0 then generated('~Equipment') end
 	table.sort(entries,function(a,b)
 		if a.rank==b.rank then return a.sequence<b.sequence end
 		return a.rank<b.rank
@@ -675,6 +703,8 @@ function Secure:RefreshAll()
 		if env.Wardrobe then env.Wardrobe.lastOutfit=tonumber(self.nestedSelections.lastOutfit) end
 	end
 	if env.Wardrobe and env.Wardrobe.dirty then env.Wardrobe:Read() end
+	local gear=env.EquipmentSets
+	if gear and not gear.ready then gear:Read() end
 	communicationDirty=false
 	local comm=CPAPI.Communication
 	local kind,channel=comm.Context()
@@ -775,6 +805,10 @@ function Secure:RefreshAll()
 		if memory.toyPage and memory.toyPage~=memory.toyPickedPage then page=memory.toyPage end
 		self:SetAttribute('toyStart','~toys'..math.max(1,math.min(page or 1,#toys.pages)))
 	end
+	if gear then
+		installPages(gear,'~gear')
+		gear:Install(self.nestedSelections,self.selectionEntries)
+	end
 	if env.Wardrobe then
 		local w=env.Wardrobe
 		installPages(w,'~wardrobe')
@@ -782,7 +816,7 @@ function Secure:RefreshAll()
 	end
 	if self.nestedSelections then
 		for id in pairs(self.nestedSelections) do
-			if id~='lastOutfit' and id~='lastToy' and id~='toyPage' and id~='toyPickedPage' and not self.selectionEntries[id] and not tostring(id):match('^~') and not env:GetSet(self:GetSetID(id),true) then self.nestedSelections[id]=nil end
+			if id~='lastGear' and id~='lastOutfit' and id~='lastToy' and id~='toyPage' and id~='toyPickedPage' and not self.selectionEntries[id] and not tostring(id):match('^~') and not env:GetSet(self:GetSetID(id),true) then self.nestedSelections[id]=nil end
 		end
 	end
 	-- Resolve saved identities against the newly built view before entering secure input.
@@ -794,11 +828,15 @@ function Secure:RefreshAll()
 	if self:IsShown() then
 		self:Run([[
 			local set = self:GetAttribute('state')
-			if set and not DATA[set] then self::Disable()
+			if set and not DATA[set] and set:sub(1,5)=='~gear' and self:GetAttribute('gearStart') then
+				self:::OnSelection(true)
+				self::SwitchRing('~Equipment')
+				self:::OnSelection(false)
+			elseif set and not DATA[set] then self::Disable()
 			elseif set then
 				self::DrawSelectedRing(set)
 				self:::OnPostShow()
-				self:::ShowSmartGuidance((LAST=='Smart' or SWAP.smart) and set)
+				self:::ShowSmartGuidance((LAST=='Smart' or SWAP.smart or LAST=='~Equipment') and set)
 			end
 		]])
 	end
@@ -868,7 +906,7 @@ function Secure:AddSecureAction(set, idx, info)
 		end
 	]];
 
-	local parseInfo = info.collectionToy and {type='toy',toy=info.collectionToy} or info.outfit and {outfit=info.outfit,outfitIndex=info.outfitIndex} or extraInfo and CreateFromMixins(info, extraInfo) or info;
+	local parseInfo = info.collectionToy and {type='toy',toy=info.collectionToy} or info.gearID and {gearID=info.gearID} or info.outfit and {outfit=info.outfit,outfitIndex=info.outfitIndex} or extraInfo and CreateFromMixins(info, extraInfo) or info;
 	for key, value in pairs(parseInfo) do
 		body = ('%s\n slot.%s = {%s}'):format(body, key, key)
 		args[key] = value;

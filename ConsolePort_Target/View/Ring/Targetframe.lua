@@ -153,6 +153,7 @@ function Unitframe:SetUnit(unit)
 	self:UpdateHealth(true)
 	self:UpdatePower(true)
 	self:Show()
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('targetPlate',self) end
 end
 
 function Unitframe:ClearUnit()
@@ -164,6 +165,7 @@ function Unitframe:ClearUnit()
 		self.Debuffs:SetEnabled(false)
 	end
 	if self:IsShown() then self:Hide() end
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('targetPlate',self,false) end
 end
 
 function Unitframe:UpdateHealth(snap)

@@ -299,6 +299,7 @@ function ItemManager:RenderItems()
 	local rows = self:PackRows(categoryList);
 
 	local yCursor, maxRowWidth, count = -TITLE_HEIGHT, 0, CreateCounter();
+	local assigned = 0; -- All category headers share this pool for the current layout.
 	for _, row in ipairs(rows) do
 		local xCursor = 0;
 		local rowPixelHeight = BUTTON_SIZE + (row.maxNumRows - 1) * ROW_STRIDE;
@@ -316,7 +317,8 @@ function ItemManager:RenderItems()
 			header:ClearAllPoints()
 			header:SetPoint('TOPLEFT', self, 'TOPLEFT', xCursor, -(yCursor + TITLE_HEIGHT))
 			header:SetSize(catWidth, catHeight)
-			header:LayoutItems()
+			header:LayoutItems(assigned)
+			assigned = assigned + #cat.items
 			header:Show()
 
 			xCursor = xCursor + catWidth + BUTTON_GAP;
@@ -338,6 +340,7 @@ function ItemManager:ReleaseAll()
 		self[i]:Hide()
 	end
 	self.buttonPool:ReleaseAll()
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('quickRelease',self.buttonPool,0) end
 end
 
 function ItemManager:AcquireHeader(i)

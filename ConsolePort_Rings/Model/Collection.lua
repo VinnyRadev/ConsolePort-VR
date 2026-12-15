@@ -140,6 +140,7 @@ function env:GetCollections(currentSetID, isSharedSet)
 	return collections;
 end
 -- Native collection, independent of the Toy Box's current search and filters.
+function env.Frame:ObserveToy() end -- Collection diagnostics may be unavailable on this client.
 local api=C_ToyBox
 if api and api.GetToyInfo and api.GetNumFilteredToys and api.GetToyFromIndex and api.IsToyUsable
 	and C_Item and C_Item.GetItemSpell and PlayerHasToy and UseToy and GameTooltip and GameTooltip.SetToyByItemID
@@ -307,9 +308,10 @@ if api and api.GetToyInfo and api.GetNumFilteredToys and api.GetToyFromIndex and
 	function env.Frame:ObserveToyPage(set)
 		if self.nestedSelections then self.nestedSelections.toyPage=tonumber(set:match('%d+$')) end
 	end
-	local serial,pending=0
+	local pending,timeout
 	local function finish(stage)
 		if not pending then return end
+		if timeout then timeout:Cancel();timeout=nil end
 		note(stage,pending.id);pending=nil
 		toys.events:UnregisterEvent('UNIT_SPELLCAST_SUCCEEDED')
 	end
@@ -317,6 +319,7 @@ if api and api.GetToyInfo and api.GetNumFilteredToys and api.GetToyFromIndex and
 		finish('outcomeUnverified')
 		note(api.IsToyUsable(id) and 'secureUseRequested' or 'nativeRestrictionAtRequest',id)
 		local _,spell=C_Item.GetItemSpell(id)
+		spell=CPAPI.Scrub(spell)
 		if not spell then note('outcomeUnverified',id);return end
 		if not toys.events then
 			toys.events=CreateFrame('Frame')
@@ -324,10 +327,9 @@ if api and api.GetToyInfo and api.GetNumFilteredToys and api.GetToyFromIndex and
 				if pending and unit=='player' and CPAPI.Scrub(cast)==pending.spell then finish('matchingPlayerCastObserved') end
 			end)
 		end
-		serial=serial+1
-		local token=serial
-		pending={id=id,spell=spell}
+		local observation={id=id,spell=spell}
+		pending=observation
 		toys.events:RegisterUnitEvent('UNIT_SPELLCAST_SUCCEEDED','player')
-		C_Timer.After(6,function() if serial==token then finish('outcomeUnverified') end end)
+		timeout=C_Timer.NewTimer(6,function() if pending==observation then finish('outcomeUnverified') end end)
 	end
 end

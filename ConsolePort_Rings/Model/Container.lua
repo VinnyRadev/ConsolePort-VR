@@ -153,7 +153,7 @@ end
 -- Keep a logical identity for each nested ring. Display indices can change on every refresh.
 function Container:GetSelectionIdentity(info,action)
 	if info.communication then return 'phrase:'..tostring(action.text) end
-	for _,field in ipairs({'collectionToy','outfit','ring','battlePet','emote','targetMarker','pingAction','binding','spell','item','mount','macrotext','macro','action','equipmentset','house','camp','randomFavorite','omniumFolio','addonButton','addonOverflow'}) do
+	for _,field in ipairs({'collectionToy','outfit','gearID','ring','battlePet','emote','targetMarker','pingAction','binding','spell','item','mount','macrotext','macro','action','equipmentset','house','camp','randomFavorite','omniumFolio','addonButton','addonOverflow'}) do
 		if info[field]~=nil then return field..':'..tostring(info[field]) end
 	end
 	return type(action)=='table' and action.text and ('label:'..action.text) or nil
@@ -163,6 +163,11 @@ function Container:RememberNested(index)
 	local entries=self.selectionEntries and self.selectionEntries[set]
 	if not entries or set=='Smart' or not entries[index] then return end
 	self.nestedSelections=self.nestedSelections or {}
+	if set:match('^~gear') then
+		local id=tonumber(entries[index]:match('^gearID:(%d+)$'))
+		if not id then return end
+		self.nestedSelections.lastGear=id
+	end
 	if set:match('^~toys') then
 		local id=tonumber(entries[index]:match('^collectionToy:(%d+)$'))
 		if not id then return end
@@ -184,6 +189,15 @@ function Container:NestedHighlight(set)
 	if env.Toys and set:match('^~toys') and self.nestedSelections then
 		local id=self.nestedSelections.lastToy
 		if env.Toys.byID[id]==tonumber(set:match('%d+$')) then wanted='collectionToy:'..id end
+	end
+	if env.EquipmentSets and set:match('^~gear') and self.nestedSelections then
+		local id=self.nestedSelections.lastGear
+		if env.EquipmentSets.byID[id]==tonumber(set:match('%d+$')) then wanted='gearID:'..id end
+		if wanted then
+			for i,key in ipairs(entries) do if key==wanted then return i end end
+			self.nestedSelections[set]=nil
+		end
+		return 1
 	end
 	if wanted then
 		for i,id in pairs(entries) do if id==wanted then return i end end

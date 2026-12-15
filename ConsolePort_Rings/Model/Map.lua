@@ -78,15 +78,16 @@ for command, kit in pairs(CPAPI.PingTextureKits) do
 	pingTextures[command] = pingTexture(kit)
 end
 local function GetCustomAction(data)
-	if data.outfit and env.Wardrobe then
+	if data.gearID or data.outfit and env.Wardrobe then
 		local label=(data.active and '|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t ' or '')..data.name
 		return {text=label,tooltip=label,texture=data.icon,func=function(button,context)
 			if context=='focus' then
 				GameTooltip_SetDefaultAnchor(GameTooltip,button)
 				GameTooltip:SetText(label)
+				if data.gearID and data.lost and data.lost>0 then GameTooltip:AddLine('Missing items '..data.lost,1,.3,.2) end
 				GameTooltip:Show()
 			end
-		end},{type=env.Attributes.Function,func='outfit'}
+		end},{type=env.Attributes.Function,func=data.gearID and 'gear' or 'outfit'}
 	end
 	if data.omniumFolio then
 		local info=env.GetFolioInfo and env.GetFolioInfo()
@@ -151,8 +152,13 @@ local function GetCustomAction(data)
 		end
 		local function click(key,button)
 			local target=get(key)
-			if not target or target:IsForbidden() or target:IsProtected() or InCombatLockdown() or not target:IsEnabled() then return end
+			if not target or target:IsForbidden() or target:IsProtected() or InCombatLockdown() or not target:IsEnabled() then
+				if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('launcher','rejected','eligible shortcut',target~=nil,InCombatLockdown()) end
+				return
+			end
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('launcher','requested','shortcut',button) end
 			target:Click(button)
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('launcher','receiver outcome unverified','shortcut',button) end
 			if key=='BugSack' and BugSackFrame and BugSackFrame:IsShown() then
 				ConsolePort:AddInterfaceCursorFrame(BugSackFrame)
 				RunNextFrame(function()
@@ -230,9 +236,17 @@ local function GetCustomAction(data)
 		local _, _, name, texture = env:GetDescriptionFromRingLink(data.link)
 		if data.ring=='~ContextEmotes' then name,texture='Emote Ring','Interface\\Icons\\INV_ValentinesCard01' end
 		if data.ring=='~Communication' then name='Communication' end
-		if data.ring=='~Toys' then name,texture='Toy Ring',C_Item.GetItemIconByID(44606) or [[Interface\Icons\INV_Misc_EngGizmos_19]] end
+		if data.ring=='~Equipment' then name,texture='Equipment Set Ring',[[Interface\Icons\INV_Helmet_08]] end
+		if data.ring=='~Toys' then
+			name = 'Toy Ring'
+			if CPAPI.IsCamelotVersion then
+				texture = [[Interface\ICONS\INV_SideTab_ToyBox_c60.blp]]
+			else
+				texture = C_Item.GetItemIconByID(44606) or [[Interface\Icons\INV_Misc_EngGizmos_19]]
+			end
+		end
 		if data.ring=='~Wardrobe' or data.page then
-			name=data.page and ((data.pageStep==-1 and 'Previous page ' or 'Next page ')..data.page..' / '..#(data.ring:match('^~toys') and env.Toys or env.Wardrobe).pages) or 'Wardrobe Ring'
+			name=data.page and ((data.pageStep==-1 and 'Previous page ' or 'Next page ')..data.page..' / '..#(data.ring:match('^~gear') and env.EquipmentSets or data.ring:match('^~toys') and env.Toys or env.Wardrobe).pages) or 'Wardrobe Ring'
 			texture=data.page and (data.pageStep==-1 and [[Interface\Buttons\UI-SpellbookIcon-PrevPage-Up]]
 				or [[Interface\Buttons\UI-SpellbookIcon-NextPage-Up]]) or function(icon)
 				if not C_Texture or not C_Texture.GetAtlasInfo or C_Texture.GetAtlasInfo('transmog-icon-ui') then
