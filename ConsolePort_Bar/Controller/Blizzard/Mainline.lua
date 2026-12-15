@@ -3,15 +3,8 @@ local _, env = ...;
 local Frame = GetFrameMetatable().__index;
 local Purge = CPAPI.Purge;
 
-local function purgeFromDispatchers(button)
-	if ActionBarActionEventsFrame then
-		Purge(ActionBarActionEventsFrame.frames, button)
-	end
-	if ActionBarButtonUpdateFrame then
-		Purge(ActionBarButtonUpdateFrame.frames, button)
-	end
-end
-
+-- Both clients dispatch protected updates to children even when their parent is hidden.
+-- Never edit native button attributes or dispatcher membership to suppress presentation.
 local function hideEditModeFrame(frame, clearEvents)
 	if not frame then return end;
 	if CPAPI.ObserveBarSetup then CPAPI.ObserveBarSetup(frame,'before') end
@@ -22,22 +15,6 @@ local function hideEditModeFrame(frame, clearEvents)
 	Frame.Hide(frame)
 	Frame.SetParent(frame, env.UIHandler)
 	if CPAPI.ObserveBarSetup then CPAPI.ObserveBarSetup(frame,'after') end
-end
-
-local function hideActionButton(button)
-	-- Hidden Retail bars already own visibility. Their children stay in Blizzard event tables.
-	if not button or CPAPI.IsRetailVersion then return end;
-	Frame.Hide(button)
-	Frame.UnregisterAllEvents(button)
-	Frame.SetAttributeNoHandler(button, 'statehidden', true)
-	purgeFromDispatchers(button)
-end
-
-local function hideBarButtons(prefix)
-	-- Retail continues to dispatch slot and cooldown events to hidden buttons.
-	-- The hidden parent already controls visibility. Leave button state native.
-	if CPAPI.IsRetailVersion then return end
-	for i = 1, 12 do hideActionButton(_G[prefix .. i]) end
 end
 
 function env.UIHandler:HideBagsBar()
@@ -85,10 +62,16 @@ local function present()
 	local verified=manager:GetParent()==(native and clips[managerParent] or managerParent)
 	for bar,parent in pairs(parents) do
 		local target=native and parent or clip(parent)
-		if bar:GetParent()~=target then Frame.SetParent(bar,target) end
+		if bar:GetParent()~=target then
+   local observe=bar==MultiBarLeft and CPAPI.ObserveNativeActionBoundary
+   if observe then observe('before native bar reparent') end
+   Frame.SetParent(bar,target)
+   if observe then observe('after native bar reparent') end
+  end
 		verified=verified and bar:GetParent()==target
 	end
-	applied=native
+	if verified then applied=native else applied=nil end
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('hybrid',verified and 'observed' or 'mismatch',native and 'native' or 'controller',verified,'bar parents') end
 	CPAPI.JournalAdventure('hybridBars',verified and 'parentsObserved' or 'parentMismatch',native and 'native' or 'controller')
 end
 local function meaningfulPad(button)
@@ -157,7 +140,10 @@ function env.UIHandler:HideBlizzard()
 		local bar=_G[name]
 		if bar and not parents[bar] then
 			parents[bar]=bar:GetParent() or UIParent
-			env.Manager:CacheActionButtons(bar)
+			local observe=name=='MultiBarLeft' and CPAPI.ObserveNativeActionBoundary
+   if observe then observe('before native bar cache') end
+   env.Manager:CacheActionButtons(bar)
+   if observe then observe('after native bar cache') end
 		end
 	end
 	ready=true
@@ -188,16 +174,6 @@ function env.UIHandler:HideBlizzard()
 	}) do
 		hideEditModeFrame(_G[frame], clearEvents)
 	end
-	for i = 1, NUM_OVERRIDE_BUTTONS or 6 do
-		hideActionButton(_G['OverrideActionBarButton' .. i])
-	end
-	for i = 1, NUM_PET_ACTION_SLOTS or 10 do
-		hideActionButton(_G['PetActionButton' .. i])
-	end
-	for i = 1, NUM_POSSESS_SLOTS or 2 do
-		hideActionButton(_G['PossessButton' .. i])
-	end
-
 	---------------------------------------------------------------
 	-- Native gamepad bar
 	if CPAPI.IsCamelotVersion then

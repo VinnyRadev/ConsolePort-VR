@@ -169,9 +169,13 @@ end
 
 local exitIndicator
 local function anchorVehicleExit(page, props)
-	if not CPAPI.IsRetailVersion or props and props.page ~= 'override' then return end
+	if not CPAPI.IsModernVersion or props and props.page ~= 'override' then return end
+	if not (CanExitVehicle and VehicleExit or CPAPI.RequestTaxiStop) then
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('transport','unsupported','exit APIs') end
+		return
+	end
 	if not exitIndicator then
-		local frame = CreateFrame('Button', 'ConsolePortVehicleExitIndicator', UIParent, 'SecureHandlerStateTemplate')
+		local frame = CreateFrame('Button', 'ConsolePortVehicleExitIndicator', UIParent, 'SecureActionButtonTemplate,SecureHandlerStateTemplate')
 		exitIndicator = frame
 		frame:SetSize(34,34)
 		frame:SetClampedToScreen(true)
@@ -182,21 +186,28 @@ local function anchorVehicleExit(page, props)
 		key:SetPoint('BOTTOM',frame,'BOTTOM',0,-3)
 		key:SetText(db.Hotkeys:GetButtonSlugForChord('PADDDOWN') or GetBindingText('PADDDOWN',1))
 		frame:SetFrameRef('layers',db.Layers)
-		frame:RegisterForClicks('AnyDown','AnyUp')
-		frame:SetScript('OnClick',CPAPI.RequestTaxiStop)
+		frame:RegisterForClicks('LeftButtonDown','LeftButtonUp')
+		frame:SetScript('PostClick',function(self,button,down)
+			if not down and self:GetAttribute('taxi') and CPAPI.RequestTaxiStop then CPAPI.RequestTaxiStop() end
+		end)
 		frame:EnableMouse(true)
 		frame:SetScript('OnEnter',function(self)
 			GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
-			GameTooltip:SetText(UnitOnTaxi('player') and TAXI_CANCEL or LEAVE_VEHICLE)
+			local taxi=self:GetAttribute('taxi')
+			GameTooltip:SetText(taxi and TAXI_CANCEL or LEAVE_VEHICLE)
+			if taxi and TAXI_CANCEL_DESCRIPTION then GameTooltip:AddLine(TAXI_CANCEL_DESCRIPTION,1,.82,0,true) end
 			GameTooltip:Show()
 		end)
 		frame:SetScript('OnLeave',GameTooltip_Hide)
 		frame:SetAttribute('RefreshExit', [[
 			local layers = self:GetFrameRef('layers')
-			if self:GetAttribute('taxi') then
+			local taxi=self:GetAttribute('taxi')
+			local vehicle=not taxi and self:GetAttribute('state-exit') == 'active'
+			self:SetAttribute('type1',vehicle and 'leavevehicle' or nil)
+			if taxi then
 				layers:RunAttribute('Claim',self:GetName(),'NAV','PADDDOWN','click',self:GetName(),'LeftButton')
 				self:Show()
-			elseif self:GetAttribute('state-exit') == 'active' then
+			elseif vehicle then
 				layers:RunAttribute('Claim', self:GetName(), 'OVERRIDE', 'PADDDOWN', 'binding', 'VEHICLEEXIT')
 				self:Show()
 			else
@@ -206,25 +217,59 @@ local function anchorVehicleExit(page, props)
 		]])
 		frame:SetAttribute('_onstate-exit', [[self:RunAttribute('RefreshExit')]])
 		frame:Hide()
-		RegisterStateDriver(frame,'exit','[canexitvehicle] active; inactive')
-		local function refreshTaxi()
-			if InCombatLockdown() then return end
-			local active=UnitOnTaxi('player') and true or nil
-			if not active then CPAPI.taxiStopRequested=nil end
-			if frame:GetAttribute('taxi')==active then return end
-			frame:SetAttribute('taxi',active)
-			frame:Execute([[self:RunAttribute('RefreshExit')]])
+		if CanExitVehicle and VehicleExit then RegisterStateDriver(frame,'exit','[canexitvehicle] active; inactive') end
+		local function readExit()
+			local expected=CPAPI.RequestTaxiStop and UnitOnTaxi('player') and 'taxi' or CanExitVehicle and CanExitVehicle() and 'vehicle' or 'idle'
+			local actual=frame:IsShown() and (frame:GetAttribute('taxi') and 'taxi' or 'vehicle') or 'idle'
+			local binding=CPAPI.Scrub(GetBindingAction('PADDDOWN',true))
+			local route=binding=='VEHICLEEXIT' and 'vehicle' or binding=='CLICK ConsolePortVehicleExitIndicator:LeftButton' and 'taxi' or 'other'
+			return expected,actual,route
+		end
+		local function refreshTaxi(_,event,unit)
+			if (event=='UNIT_ENTERED_VEHICLE' or event=='UNIT_EXITED_VEHICLE') and unit~='player' then return end
+			local taxi=CPAPI.RequestTaxiStop and UnitOnTaxi('player') and true or nil
+			if not taxi and CPAPI.ObserveTaxiEnd then CPAPI.ObserveTaxiEnd() end
+			if not InCombatLockdown() and frame:GetAttribute('taxi')~=taxi then
+				frame:SetAttribute('taxi',taxi)
+				frame:Execute([[self:RunAttribute('RefreshExit')]])
+			end
+			if not frame.checkQueued and CPAPI.JournalCheckpoint then
+				frame.checkQueued=true
+				RunNextFrame(function()
+					frame.checkQueued=nil
+					local expected,actual,route=readExit()
+					local phase=expected~=actual and 'mismatch' or expected=='idle' and 'inactive' or route==expected and 'binding observed' or 'other owner'
+					if phase=='mismatch' and not frame.exitReadback and C_Timer and C_Timer.After then
+						frame.exitReadback=true
+						C_Timer.After(.25,function()
+							frame.exitReadback=nil
+							local desired,shown,owner=readExit()
+							local current=desired==expected and (shown~=desired and 'mismatch' or 'visibility observed') or 'state changed'
+							CPAPI.JournalCheckpoint('transportReadback',current,desired,shown,owner..' / '..(frame:GetAttribute('state-exit') or 'unset'))
+						end)
+					end
+					if expected~=frame.lastExpected or actual~=frame.lastActual or route~=frame.lastRoute then
+						if expected~='idle' or frame.lastExpected~='idle' then CPAPI.JournalCheckpoint('transport',phase,expected,actual,route) end
+						if frame.lastExpected=='vehicle' and expected=='idle' and UnitInVehicle then
+							local seated=CPAPI.Scrub(UnitInVehicle('player'))
+							CPAPI.JournalCheckpoint('vehicleExit',seated==false and 'exit observed' or 'exit unverified','vehicle left',seated,route)
+						end
+						frame.lastExpected,frame.lastActual,frame.lastRoute=expected,actual,route
+					end
+				end)
+			end
 		end
 		-- State snippets receive newstate from the driver; use the stored state for a taxi-only refresh.
 		frame:SetScript('OnEvent',refreshTaxi)
-		for _,event in ipairs({'PLAYER_CONTROL_LOST','PLAYER_CONTROL_GAINED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_ENABLED','PLAYER_MOUNT_DISPLAY_CHANGED','VEHICLE_UPDATE','UPDATE_BONUS_ACTIONBAR'}) do frame:RegisterEvent(event) end
+		CPAPI.RegisterFrameForEvents(frame,{'PLAYER_CONTROL_LOST','PLAYER_CONTROL_GAINED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_ENABLED',
+			'PLAYER_MOUNT_DISPLAY_CHANGED','UNIT_ENTERED_VEHICLE','UNIT_EXITED_VEHICLE','VEHICLE_UPDATE','UPDATE_BONUS_ACTIONBAR'})
 		refreshTaxi()
 	end
 	env:DockContext(exitIndicator, 1)
 end
 
-if CPAPI.IsRetailVersion then
-	db:RegisterSafeCallback('OnDataLoaded',function() anchorVehicleExit() end)
+if CPAPI.IsModernVersion then
+	env:RegisterSafeCallback('OnDataLoaded',function() anchorVehicleExit() end)
 end
 
 function CPActionPage:SetProps(props)
@@ -272,7 +317,7 @@ function CPActionPage:OnConfigChanged(generic)
 	local config = CopyTable(generic)
 	config.showGrid = self.props.showGrid;
 	config.flyoutDirection = self.props.flyoutDirection;
-	config.hideElements.hotkey = not self.props.hotkeys and not (CPAPI.IsRetailVersion and self.props.page=='override');
+	config.hideElements.hotkey = not self.props.hotkeys and not ((CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and self.props.page=='override');
 	for _, slot in ipairs(self.buttons) do
 		slot:UpdateConfig(config)
 		slot:SetAttribute('checkmouseovercast', config.mouseoverCast)

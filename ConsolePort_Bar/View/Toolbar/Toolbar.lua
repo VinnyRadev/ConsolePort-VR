@@ -137,7 +137,7 @@ local ExitVehicle = CreateFromMixins(TooltipButton, {
 });
 
 function ExitVehicle:OnLoad()
-	self:RegisterForClicks('AnyDown', 'AnyUp')
+	self:RegisterForClicks('LeftButtonUp')
 	self.NormalTexture:SetSize(24, 32)
 	self.HighlightTexture:SetSize(24, 32)
 	CPAPI.RegisterFrameForEvents(self, self.Events)
@@ -153,6 +153,7 @@ end
 function ExitVehicle:OnClick()
 	if UnitOnTaxi('player') then
 		local request=CPAPI.RequestTaxiStop or TaxiRequestEarlyLanding
+		if not request then return end
 		request()
 		self:Disable()
 		self:LockHighlight()
@@ -172,11 +173,10 @@ function ExitVehicle:OnEvent()
 end
 
 function ExitVehicle:CanExitVehicle()
-	if not CanExitVehicle then
-		return UnitOnTaxi('player')
-	else
-		return CanExitVehicle()
-	end
+	-- The shared secure control owns the same contextual lane when present.
+	if ConsolePortVehicleExitIndicator then return false end
+	if UnitOnTaxi and UnitOnTaxi('player') then return TaxiRequestEarlyLanding~=nil end
+	return VehicleExit and CanExitVehicle and CanExitVehicle() or false
 end
 
 ---------------------------------------------------------------

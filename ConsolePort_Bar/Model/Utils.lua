@@ -383,7 +383,7 @@ env.ModComplement = CPAPI.ModComplement;
 env.IsModSubset   = CPAPI.IsModSubset;
 function env.ConvertDriver(driver)
 	-- The shipped vehicle-bar clauses are also present in saved layouts.
-	if CPAPI.IsRetailVersion and driver then
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and driver then
 		driver = driver:gsub('%[vehicleui%]%[overridebar%]()', function(after)
 			local prefix, extra = '[vehicleui][overridebar]', '[possessbar][shapeshift]'
 			if driver:sub(after, after + #extra - 1) == extra then return prefix end

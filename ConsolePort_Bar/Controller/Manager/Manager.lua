@@ -64,14 +64,17 @@ function Manager:OnPropsChanged(refreshBindings)
 	local layout = env.Layout;
 	db.Layers:RegisterStateDriver(self, env.Attributes.Visible, env.ConvertDriver(layout.visibility or 'show'))
 	local hasVehiclePage = false
+	local configured, acquired = 0, 0
 	for id, props in pairs(layout.children or {}) do
 		if props.type=='Page' and props.page=='override' then hasVehiclePage=true end
 		local widget = env:Acquire(props.type, id)
+		configured=configured+1
 		if widget then
+			acquired=acquired+1
 			securecallfunction(widget.SetProps, widget, props)
 		end
 	end
-	if CPAPI.IsRetailVersion and not hasVehiclePage and env.Presets and env.Presets.Default then
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and not hasVehiclePage and env.Presets and env.Presets.Default then
 		local preset=env.Presets.Default.children.VehicleL
 		if preset then
 			local props=CopyTable(preset)
@@ -82,6 +85,10 @@ function Manager:OnPropsChanged(refreshBindings)
 	elseif self.fallbackVehicle then
 		env:Release(self.fallbackVehicle)
 		self.fallbackVehicle=nil
+	end
+	if CPAPI.JournalCheckpoint then
+		CPAPI.JournalCheckpoint('layoutCount',acquired==configured and 'observed' or 'incomplete',configured,acquired,
+			self.fallbackVehicle and 'fallback' or hasVehiclePage and 'vehicle page' or 'configured only')
 	end
 	if refreshBindings then
 		self:OnNewBindings(self.bindingSnapshot)
@@ -321,7 +328,7 @@ end
 -- Frontend
 ---------------------------------------------------------------
 
-local opacityTimer,opacityGoal
+local opacityTimer,opacityGoal,opacityGeneration=nil,nil,0
 local function observeOpacity(owner,goal,delay)
 	if not env('dynamicBarHUD') then
 		if opacityTimer then opacityTimer:Cancel();opacityTimer=nil end
@@ -329,14 +336,17 @@ local function observeOpacity(owner,goal,delay)
 	end
 	if opacityGoal==goal and opacityTimer then return end
 	if opacityTimer then opacityTimer:Cancel() end
-	opacityGoal=goal
+	opacityGeneration=opacityGeneration+1
+ local generation=opacityGeneration
+ opacityGoal=goal
 	local function sample()
+  if generation~=opacityGeneration then return end
 		opacityTimer=nil
-		if not owner:IsVisible() then return end
+		if goal~=opacityGoal or not env('dynamicBarHUD') or not owner:IsVisible() then return end
 		if db.Alpha.Goal and db.Alpha.Goal(owner)==goal then
-			if not owner.opacityFollowup then owner.opacityFollowup=true;opacityTimer=C_Timer.NewTimer(.15,sample);return end
+			if db.Alpha.WhenSettled and db.Alpha.WhenSettled(owner,goal,sample) then return end
 		end
-		owner.opacityFollowup=nil
+	
 		local actual=owner:GetAlpha()
 		if issecretvalue and issecretvalue(actual) then return end
 		CPAPI.JournalAdventure('hud','observedAlpha',actual)
@@ -348,7 +358,7 @@ local function observeOpacity(owner,goal,delay)
 			end
 		end
 	end
-	owner.opacityFollowup=nil
+
 	opacityTimer=C_Timer.NewTimer(delay+.05,sample)
 end
 function Manager:FadeIn(alpha, time)
@@ -516,16 +526,47 @@ local function nativeWarning()
 	return LowHealthFrame and (LowHealthFrame:IsForbidden() or readable(LowHealthFrame:IsVisible())~=false)
 end
 local edge, edges, breathTimer, oxygen, lastColor, lastWidth, lastHeight, lastAlpha
+local manaGate,manaPulse,warningStage
+local function observedWarning(stage)
+	if stage==warningStage then return end
+	warningStage=stage
+	if CPAPI.JournalAdventure then CPAPI.JournalAdventure('resourceDisplay',stage) end
+end
+local lastGate
+local function publishPulse(active,source,gate)
+	if CPAPI.ManaPulseSource==source and CPAPI.ManaPulseActive==active and lastGate==gate then return end
+	lastGate=gate
+	CPAPI.ManaPulseActive,CPAPI.ManaPulseSource=active,source
+	if CPAPI.JournalCheckpoint then
+		local phase=not source and 'released' or active==nil and 'unverified' or active and 'active' or 'inactive'
+		CPAPI.JournalCheckpoint('manaPulse',phase,'visible threshold',source,warningStage)
+		-- Retain the last request and the inaccessible gate separately across HUD teardown.
+		if active then CPAPI.JournalCheckpoint('manaRequest','requested','low mana',source,warningStage)
+		elseif gate then CPAPI.JournalCheckpoint('manaGate','unverified','visible threshold',gate,warningStage) end
+	end
+	if CPAPI.ManaPulseChanged then CPAPI.ManaPulseChanged() end
+end
 local function drawWarning()
-	local color,alpha
+	local color,alpha,low,source,gate
 	if hudActive() and UnitIsDeadOrGhost and readable(CPAPI.Gameplay.dead())==false and not nativeWarning() then
 		if oxygen then color,alpha='oxygen',.07+.13*(1-oxygen/.2)
-		elseif CPAPI.IsLowMana() then color,alpha='mana',.13
+		else
+			low,source=CPAPI.IsLowMana()
+			if low then color,alpha='mana',1
+			elseif source=='restricted' and CPAPI.SetManaWarningAlpha then color,alpha='mana','curve' end
 		end
 	end
-	if not color then if lastAlpha then edge:Hide(); lastAlpha=nil end; return end
+	if color~='mana' and manaPulse and manaPulse:IsPlaying() then manaPulse:Stop() end
+	if lastAlpha=='curve' and alpha~='curve' then manaGate:SetAlpha(1) end
+	if not color then
+		if lastAlpha then edge:Hide();lastAlpha=nil;observedWarning('cleared') end
+		publishPulse(low,source)
+		return
+	end
 	if not edge then
-		edge=CreateFrame('Frame',nil,UIParent)
+		manaGate=CreateFrame('Frame',nil,UIParent)
+		manaGate:SetAllPoints();manaGate:EnableMouse(false)
+		edge=CreateFrame('Frame',nil,manaGate)
 		edge:SetAllPoints(); edge:SetFrameStrata('BACKGROUND'); edge:EnableMouse(false)
 		edges={}
 		for i,points in ipairs({{'TOPLEFT','BOTTOMLEFT'},{'TOPRIGHT','BOTTOMRIGHT'},{'TOPLEFT','TOPRIGHT'},{'BOTTOMLEFT','BOTTOMRIGHT'}}) do
@@ -546,7 +587,33 @@ local function drawWarning()
 		end
 		lastColor,lastWidth,lastHeight=color,width,height
 	end
-	if lastAlpha~=alpha then edge:SetAlpha(alpha); edge:Show(); lastAlpha=alpha end
+	if alpha=='curve' then
+		local applied,visible,access=CPAPI.SetManaWarningAlpha(manaGate)
+		gate=access
+		if not applied then
+			if manaPulse then manaPulse:Stop() end
+			edge:Hide();manaGate:SetAlpha(1);lastAlpha=nil;observedWarning('restricted')
+			publishPulse(nil,source,'curve unavailable')
+			return
+		end
+		if visible~=nil then low,source=visible,'pulse curve' end
+	end
+	if lastAlpha~=alpha then
+		edge:SetAlpha(color=='mana' and 1 or alpha)
+		edge:Show()
+		lastAlpha=alpha
+	end
+	if color=='mana' then
+		if not manaPulse then
+			manaPulse=edge:CreateAnimationGroup()
+			local pulse=manaPulse:CreateAnimation('Alpha')
+			pulse:SetFromAlpha(.06);pulse:SetToAlpha(.21);pulse:SetDuration(.5);pulse:SetSmoothing('IN_OUT')
+			manaPulse:SetLooping('BOUNCE')
+		end
+		if not manaPulse:IsPlaying() then manaPulse:Play() end
+		observedWarning(not manaPulse:IsPlaying() and 'animation stopped' or low==nil and 'native alpha unverified' or low and 'mana pulse playing' or 'native gate closed')
+	else observedWarning('oxygen') end
+	publishPulse(low,source,gate)
 end
 local function sampleBreath()
 	if breathTimer then breathTimer:Cancel(); breathTimer=nil end
@@ -735,6 +802,7 @@ end,Manager)
 local lastInput
 local function updateHUD(_, event, unit)
 	if event=='PLAYER_FLAGS_CHANGED' and unit~='player' then return end
+	if event=='ADDON_RESTRICTION_STATE_CHANGED' then drawWarning();return end
 	if event and (event=='UNIT_POWER_UPDATE' or event=='UNIT_MAXPOWER' or event=='UNIT_DISPLAYPOWER' or event:match('^UNIT_SPELLCAST_')) then
 		updateResources(); drawWarning(); return
 	end
@@ -827,7 +895,7 @@ local function configureHUD()
 		for _, event in ipairs({'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_TARGET_CHANGED',
 			'PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD'}) do hud:RegisterEvent(event) end
 		if CPAPI and (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) then
-			for _, event in ipairs({'PLAYER_DEAD','PLAYER_ALIVE','PLAYER_UNGHOST','PLAYER_CONTROL_LOST','PLAYER_CONTROL_GAINED','PLAYER_FLAGS_CHANGED','PLAYER_STARTED_MOVING','PLAYER_STOPPED_MOVING','PLAYER_MOUNT_DISPLAY_CHANGED','ZONE_CHANGED','ZONE_CHANGED_NEW_AREA','DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED','MIRROR_TIMER_START','MIRROR_TIMER_STOP','MIRROR_TIMER_PAUSE','ENCOUNTER_START','ENCOUNTER_END','SCENARIO_UPDATE','NAME_PLATE_UNIT_ADDED','NAME_PLATE_UNIT_REMOVED','UPDATE_MOUSEOVER_UNIT','GROUP_ROSTER_UPDATE','PLAYER_SOFT_INTERACT_CHANGED','QUEST_ACCEPTED','QUEST_WATCH_UPDATE','QUEST_TURNED_IN','QUEST_AUTOCOMPLETE','QUEST_WATCH_LIST_CHANGED','PLAYER_IS_GLIDING_CHANGED','PLAYER_INTERACTION_MANAGER_FRAME_SHOW','PLAYER_INTERACTION_MANAGER_FRAME_HIDE','QUEST_DETAIL','QUEST_COMPLETE','QUEST_PROGRESS','QUEST_FINISHED','GOSSIP_SHOW','GOSSIP_CLOSED','UPDATE_VEHICLE_ACTIONBAR','UPDATE_OVERRIDE_ACTIONBAR','UPDATE_SHAPESHIFT_FORM','UPDATE_POSSESS_BAR','UPDATE_EXTRA_ACTIONBAR'}) do
+			for _, event in ipairs({'PLAYER_DEAD','PLAYER_ALIVE','PLAYER_UNGHOST','PLAYER_CONTROL_LOST','PLAYER_CONTROL_GAINED','ADDON_RESTRICTION_STATE_CHANGED','PLAYER_FLAGS_CHANGED','PLAYER_STARTED_MOVING','PLAYER_STOPPED_MOVING','PLAYER_MOUNT_DISPLAY_CHANGED','ZONE_CHANGED','ZONE_CHANGED_NEW_AREA','DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED','MIRROR_TIMER_START','MIRROR_TIMER_STOP','MIRROR_TIMER_PAUSE','ENCOUNTER_START','ENCOUNTER_END','SCENARIO_UPDATE','NAME_PLATE_UNIT_ADDED','NAME_PLATE_UNIT_REMOVED','UPDATE_MOUSEOVER_UNIT','GROUP_ROSTER_UPDATE','PLAYER_SOFT_INTERACT_CHANGED','QUEST_ACCEPTED','QUEST_WATCH_UPDATE','QUEST_TURNED_IN','QUEST_AUTOCOMPLETE','QUEST_WATCH_LIST_CHANGED','PLAYER_IS_GLIDING_CHANGED','PLAYER_INTERACTION_MANAGER_FRAME_SHOW','PLAYER_INTERACTION_MANAGER_FRAME_HIDE','QUEST_DETAIL','QUEST_COMPLETE','QUEST_PROGRESS','QUEST_FINISHED','GOSSIP_SHOW','GOSSIP_CLOSED','UPDATE_VEHICLE_ACTIONBAR','UPDATE_OVERRIDE_ACTIONBAR','UPDATE_SHAPESHIFT_FORM','UPDATE_POSSESS_BAR','UPDATE_EXTRA_ACTIONBAR'}) do
 				if not CPAPI.IsEventValid or CPAPI.IsEventValid(event) then hud:RegisterEvent(event) end
 			end
 			for _,event in ipairs({'UNIT_POWER_UPDATE','UNIT_MAXPOWER','UNIT_DISPLAYPOWER','UNIT_SPELLCAST_START','UNIT_SPELLCAST_STOP','UNIT_SPELLCAST_CHANNEL_START','UNIT_SPELLCAST_CHANNEL_STOP'}) do
@@ -897,12 +965,21 @@ if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
 	}
 	local function applyFilter()
 		local types = CombatTextTypeInfo
-		if not types then return end
-		if env('criticalCombatText') then
+		if not types then
+			if CPAPI.JournalStage then CPAPI.JournalStage('combatFilter','unverified','no native types') end
+			return
+		end
+		local expected,actual,replaced=0,0,0
+		local filtering=env('criticalCombatText')
+		if filtering then
 			for name, info in pairs(types) do
 				if info ~= suppressed and (categories[info.cvar] or name:find('DAMAGE',1,true)
 					or name:find('HEAL',1,true) and name ~= 'HEALTH_LOW' or name=='ABSORB_ADDED') then
 					originals[name], types[name] = info, suppressed
+				end
+				if originals[name] then
+					expected=expected+1
+					if types[name]==suppressed then actual=actual+1 end
 				end
 			end
 		else
@@ -910,9 +987,16 @@ if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
 				if types[name] == suppressed then
 					if info.cvar then info.show = C_CVar.GetCVarBool(info.cvar) and 1 or nil end
 					types[name] = info
-				end
+					expected=expected+1
+					if types[name]==info then actual=actual+1 end
+				else replaced=replaced+1 end
 			end
 			wipe(originals)
+		end
+		if CPAPI.JournalCheckpoint then
+			CPAPI.JournalCheckpoint('combatFilter',expected~=actual and 'mismatch' or replaced>0 and 'unverified'
+				or expected==0 and 'unverified' or filtering and 'observed' or 'restored',expected,actual,
+				filtering and 'suppression table' or 'foreign changes '..replaced)
 		end
 	end
 	env:RegisterCallback('Settings/criticalCombatText', applyFilter)

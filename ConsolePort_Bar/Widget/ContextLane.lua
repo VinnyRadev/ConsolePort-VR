@@ -105,6 +105,7 @@ local function refresh()
 	queued = nil
 	if InCombatLockdown() then lane:RegisterEvent('PLAYER_REGEN_ENABLED'); return end
 	lane:UnregisterEvent('PLAYER_REGEN_ENABLED')
+	if not nativeHooked and CPAPI.ObserveBarSetup then CPAPI.ObserveBarSetup(StanceBar,'before') end
 	for i=1,NUM_STANCE_SLOTS or 10 do
 		env:DockContext(StanceBar and StanceBar.actionButtons and StanceBar.actionButtons[i] or _G['StanceButton'..i] or _G['ShapeshiftButton'..i], 40+i)
 	end
@@ -112,6 +113,7 @@ local function refresh()
 	if StanceBar and StanceBar.UpdateGridLayout and not nativeHooked then
 		nativeHooked=true
 		hooksecurefunc(StanceBar,'UpdateGridLayout',queue)
+		if CPAPI.ObserveBarSetup then CPAPI.ObserveBarSetup(StanceBar,'after') end
 	end
 	local zone = ZoneAbilityFrame
 	-- Anchor the native horizontal container before its pooled buttons exist.

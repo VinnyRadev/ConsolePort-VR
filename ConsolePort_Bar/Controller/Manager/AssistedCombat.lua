@@ -58,8 +58,11 @@ if CPAPI.IsModernVersion and GetCVar('ActionButtonUseKeyHeldSpell')~=nil and C_A
 		queued=nil
 		if InCombatLockdown() then observer:RegisterEvent('PLAYER_REGEN_ENABLED');return end
 		observer:UnregisterEvent('PLAYER_REGEN_ENABLED')
-		refreshNativeSlots()
-	end
+		local observe=CPAPI.ObserveNativeActionBoundary
+  if observe then observe('before held binding refresh') end
+  refreshNativeSlots()
+  if observe then observe('after held binding refresh') end
+ end
 	local function schedule()
 		if InCombatLockdown() then observer:RegisterEvent('PLAYER_REGEN_ENABLED');return end
 		if not queued then queued=true;RunNextFrame(refresh) end
@@ -231,9 +234,12 @@ function AssistedCombatManager:OnActionButtonActionChanged(actionButton)
 end
 
 function AssistedCombatManager:OnActionSlotChanged(slot)
+ local observe=CPAPI.ObserveNativeActionBoundary
+ if observe then observe('slot notification before addon button updates') end
 	for button, action in pairs(self.actionSlots) do
 		if slot == 0 or action == 0 or slot == action then self:OnActionButtonActionChanged(button) end
 	end
+ if observe then observe('slot notification after addon button updates') end
 end
 
 function AssistedCombatManager:ToggleAutoRotationTracking(actionButton, on)

@@ -341,7 +341,7 @@ function ProxyButton:RefreshBinding(state, binding)
 	self:SetState(state, stateType, stateAction)
 end
 
--- Retail can include an explicit range failure in soft-target tooltip data.
+-- The client can include an explicit range failure in soft-target tooltip data.
 -- Use the localized client message and share the sample across binding layers.
 local lastGUID, nextSample, cachedRange
 local function interactRange()
@@ -373,7 +373,7 @@ end
 function ProxyButton:SetXMLBinding(binding)
 	local info = env.GetXMLBindingInfo(binding)
 	return 'custom', {
-		rangeCheck = CPAPI.IsRetailVersion and binding == 'INTERACTTARGET' and interactRange or nil;
+		rangeCheck = (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and binding == 'INTERACTTARGET' and interactRange or nil;
 		tooltip = info.tooltip or env.GetBindingName(binding);
 		texture = info.texture or env.GetBindingIcon(binding) or ProxyButtonTextureProvider(self.id);
 		func    = self.OnRebindRequest;
