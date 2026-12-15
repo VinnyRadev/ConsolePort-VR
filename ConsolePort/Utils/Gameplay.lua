@@ -103,17 +103,47 @@ end
 -- Use the native normalized mana value where it is readable. A zero-capacity
 -- resource is never low mana. Secondary mana pools matter in other forms.
 function api.IsLowMana()
-	local maxMana=api.Scrub(UnitPowerMax('player',0))
-	if maxMana and maxMana<=0 then return false end
-	if not maxMana then
-		local primary=api.Scrub(UnitPowerType('player'))
-		if primary~=0 then return nil end
-
+	local maximum=api.Scrub(UnitPowerMax('player',0))
+	if maximum and maximum<=0 then return false,'empty pool' end
+	if maximum then
+		local value=api.Scrub(UnitPower('player',0))
+		if value then return value<=maximum*.20,'points' end
 	end
+	-- Power type describes the active bar, not every available pool.
+	local hasMana=UnitHasPowerType and api.Scrub(UnitHasPowerType('player',0))
+	local primary=api.Scrub(UnitPowerType('player'))
 	local fraction=UnitPowerPercent and api.Scrub(UnitPowerPercent('player',0,false))
-	if fraction then return fraction<=.20 end
-	local mana=api.Scrub(UnitPower('player',0))
-	return mana and maxMana and mana<=maxMana*.20
+	if fraction and (maximum or hasMana or primary==0 or fraction>0) then
+		return fraction<=.20,'fraction'
+	end
+	-- The optional deficit is useful only when the client exposes BOTH values.
+	-- Never read a curve result back from a UI region or retain a stale warning.
+	if maximum and UnitPowerMissing then
+		local missing=api.Scrub(UnitPowerMissing('player',0))
+		if missing then return maximum-missing<=maximum*.20,'deficit' end
+	end
+	return nil,(maximum or hasMana or primary==0) and 'restricted' or 'unknown pool'
+end
+
+-- This is a display sink only. Never read back a restricted alpha or use it for decisions.
+local manaCurve
+function api.SetManaWarningAlpha(region)
+	if not (C_CurveUtil and C_CurveUtil.CreateCurve and Enum and Enum.LuaCurveType and Enum.LuaCurveType.Step and UnitPowerPercent) then return end
+	if not manaCurve then
+		manaCurve=C_CurveUtil.CreateCurve()
+		manaCurve:SetType(Enum.LuaCurveType.Step)
+		manaCurve:AddPoint(0,1)
+		manaCurve:AddPoint(.2000001,0)
+		manaCurve:AddPoint(1,0)
+	end
+	local alpha=UnitPowerPercent('player',0,false,manaCurve)
+	region:SetAlpha(alpha)
+	-- The animation loops even when the native gate is transparent. Only a
+	-- public curve result can tell other consumers which side is visible.
+	local public=api.Scrub(alpha)
+	if type(public)=='number' then return true,public>0 end
+	-- Describe access only. The actual alpha never leaves the display path.
+	return true,nil,issecretvalue and issecretvalue(alpha) and 'secret curve' or 'no public alpha'
 end
 
 local active, priority, expires = nil, 0, 0

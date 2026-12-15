@@ -242,6 +242,8 @@ function DataAPI:UpdateDataSource()
 	db:Register('Settings', settings, true)
 	db:Default(settings)
 	db:Save('Settings', saveAsID)
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('settingsScope',self,saveAsID=='ConsolePortCharacterSettings') end
+	if CPAPI.JournalSettings then CPAPI.JournalSettings(fresh,saveAsID=='ConsolePortCharacterSettings',type(settings)=='table') end
 end
 
 function DataAPI:OnToggleCharacterSettings(enabled)

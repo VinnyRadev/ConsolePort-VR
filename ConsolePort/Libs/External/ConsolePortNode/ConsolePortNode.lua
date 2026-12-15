@@ -234,6 +234,10 @@ local function flagClear(value)
 end
 
 -- Operate within the frame metatable
+local function trainerViewport(frame)
+	local trainer=CPAPI and CPAPI.IsCamelotVersion and _G.ClassTrainerFrame
+	return trainer and trainer.ScrollBox==frame
+end
 setfenv(1, GetFrameMetatable().__index)
 ---------------------------------------------------------------
 -- Eligibility
@@ -319,6 +323,15 @@ end
 
 local function intersectsClip(node, super)
 	if IsForbidden(super) or IsAnchoringRestricted(super) then return false end
+	if trainerViewport(super) then
+		local x,y=GetCenterScaled(node)
+		local left,bottom,width,height=ReadScaledRect(super)
+		if not x or not left then return false end
+		-- The ScrollTarget is taller than the viewport. Keep scanning it.
+		local _,_,_,nodeHeight=ReadScaledRect(node)
+		if nodeHeight and height < nodeHeight then return DoNodesIntersect(node,super) end
+		return PointInRange(x,left,left+width) and PointInRange(y,bottom,bottom+height)
+	end
 	if IsObjectType(super, 'ScrollFrame') then
 		local parent, child = super:GetScrollChild(), node
 		while child do

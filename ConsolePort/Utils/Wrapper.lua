@@ -352,6 +352,13 @@ CPAPI.IsSecret                       = issecretvalue      or nop;
 CPAPI.IsXPUserDisabled               = IsXPUserDisabled   or nop;
 CPAPI.PlayerHasToy                   = PlayerHasToy       or nop;
 CPAPI.Scrub                          = scrubsecretvalues  or function(...)return...end;
+-- A restricted top hit is neither a clickable target nor permission to click through.
+function CPAPI.MouseFocusClickable(region)
+	local drawn=CPAPI.Scrub(region:IsVisible())
+	if drawn~=true then return drawn end
+	local accepts=CPAPI.Scrub(region:IsMouseClickEnabled())
+	return accepts
+end
 
 do -- Object accessibility
 	local Widget = GetFrameMetatable().__index;

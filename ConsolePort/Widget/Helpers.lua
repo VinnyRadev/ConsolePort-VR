@@ -45,7 +45,7 @@ function CPButtonCatcherMixin:OnLoad()
 end
 
 function CPButtonCatcherMixin:OnGamePadButtonDown(button)
-	if CPAPI.IsRetailVersion and not self.catchAllCallback and db.Gamepad:IsPointerClickChord(button) then
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and db.Gamepad.IsPointerClickChord and not self.catchAllCallback and db.Gamepad:IsPointerClickChord(button) then
 		return CPPropagationMixin.SetPropagation(self, true)
 	end
 	if not self.catcherPaused then

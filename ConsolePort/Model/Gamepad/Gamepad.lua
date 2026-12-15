@@ -193,9 +193,11 @@ function GamepadAPI:ApplyUniversalGuideDefaults(empty)
 				if not pcall(SetCVar,row[1],row[3]) or GetCVar(row[1])~=row[3] then failed=true end
 			end
 		end
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('guide',failed and 'incomplete' or 'rejected','restore previous bindings',not failed,applied) end
 		if failed then reason=tostring(reason)..' (rollback incomplete)' end
 		return false,reason
 	end
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('guide','observed','all target bindings read back',true,applied) end
 	return true
 end
 
@@ -605,6 +607,20 @@ if CPAPI.IsRetailVersion then
 	db:RegisterCallback('OnControllerDisconnected', function() Apply('') end)
 	function GamepadAPI:PLAYER_LOGOUT() Apply('') end
 	GamepadAPI:RegisterEvent('PLAYER_LOGOUT')
+end
+
+-- Forever uses Blizzard's click CVars, not the Retail layer driver. Yield a
+-- chord only while the matching physical click has a real native owner.
+if CPAPI.IsCamelotVersion then
+	function GamepadAPI:IsPointerClickChord(button)
+		local keys=self.Mouse.HUDKeys
+		local chord=CPAPI.CreateKeyChord(button)
+		local side=keys and keys[chord]
+		if not side or not (IsGamePadCursorControlEnabled() or (IsUsingMouse() and not IsMouselooking())) then return end
+		-- Named social alerts own the direct click while their native slot is cleared.
+		local alert=db.Mouse and db.Mouse.alertKeys
+		return (alert and alert[chord]==side) or GetCVar(self.Mouse.Cvars[side])==button
+	end
 end
 
 function GamepadAPI:IsMirroringMouse()

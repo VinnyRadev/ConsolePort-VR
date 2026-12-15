@@ -1592,8 +1592,17 @@ function OnEvent(frame, event, arg1, ...)
 			for _, change in ipairs(arg1) do
 				local buttons = ButtonsByAction[change.slot]
 				if buttons then
+					-- The notification identifies a slot, not the spell now displayed in it.
+					local usable,mana=change.usable,change.noMana
+					local rotating=WoWMainlineStandard and C_ActionBar.IsAssistedCombatAction and C_ActionBar.IsAssistedCombatAction(change.slot)
+					if rotating and C_ActionBar.IsUsableAction then
+						usable,mana=C_ActionBar.IsUsableAction(change.slot)
+					end
 					for button in next, buttons do
-						UpdateUsable(button, change.usable, change.noMana)
+						UpdateUsable(button, usable, mana)
+						if rotating and CPAPI and CPAPI.JournalAssistedVisual then
+							CPAPI.JournalAssistedVisual(button,nil,usable,mana,change.usable,change.noMana)
+						end
 					end
 				end
 			end
@@ -1705,6 +1714,8 @@ function OnEvent(frame, event, arg1, ...)
 			-- translate to three stage range value (nil for no range, true/false for in/out of range)
 			local inRange
 			if checksRange then inRange = isInRange end
+			if WoWMainlineStandard and C_ActionBar.IsAssistedCombatAction and C_ActionBar.IsAssistedCombatAction(slot)
+				and C_ActionBar.IsActionInRange then inRange=C_ActionBar.IsActionInRange(slot) end
 			for button in next, buttons do
 				UpdateRangeIndicator(button, inRange)
 			end

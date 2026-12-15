@@ -181,6 +181,7 @@ function Lib.SkinUtility.SkinChargeCooldown(self, skin, reset)
 		if obj:GetScript('OnCooldownDone') == onDone then
 			obj:SetScript('OnCooldownDone', script)
 		end
+		if CPAPI and CPAPI.JournalReadback then CPAPI.JournalReadback('chargeSkin',obj,onDone,'release') end
 		reset(obj, self)
 	end
 	onDone = function(...)
@@ -191,6 +192,7 @@ function Lib.SkinUtility.SkinChargeCooldown(self, skin, reset)
 	self.hookedChargeCooldown = obj;
 	skin(obj, self)
 	obj:SetScript('OnCooldownDone', onDone)
+	if CPAPI and CPAPI.JournalReadback then CPAPI.JournalReadback('chargeSkin',obj,onDone,'attach') end
 end
 
 ---------------------------------------------------------------

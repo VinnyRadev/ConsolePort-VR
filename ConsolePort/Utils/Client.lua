@@ -7,6 +7,10 @@ CPAPI.IsRetailVersion     = projectID ~= nil and projectID == WOW_PROJECT_MAINLI
 CPAPI.IsAnniVersion       = projectID ~= nil and projectID == WOW_PROJECT_BURNING_CRUSADE_CLASSIC or nil;
 CPAPI.IsCamelotVersion    = projectID ~= nil and projectID == WOW_PROJECT_CAMELOT or nil;
 CPAPI.IsModernVersion     = CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion or nil;
+-- Camelot can supply the native soft-interact icon independently of its
+-- gamepad navigation provider. Keep the existing opt-in off when unavailable.
+CPAPI.HasForeverInteractPlate = CPAPI.IsCamelotVersion and C_NamePlate and C_NamePlate.GetNamePlateForUnit
+	and GetCVar and GetCVar('SoftTargetNameplateInteract')~=nil
 CPAPI.HasGamepadLight = CPAPI.IsModernVersion and C_GamePad and type(C_GamePad.SetLedColor) == 'function'
 	and type(C_GamePad.ClearLedColor) == 'function' and type(CreateColor) == 'function';
 function CPAPI.GetMinimapButton()

@@ -53,7 +53,8 @@ function FADE:Update(elapsed)
 				SetAlpha(frame, info.endAlpha)
 				if info.fadeTimer >= info.timeToFade + (info.fadeHoldTime or 0) then
 					self:Remove(frame)
-					if info.finishedFunc then info.finishedFunc(info.finishedArg1, info.finishedArg2, info.finishedArg3, info.finishedArg4) end
+					if info.settledObserver then info.settledObserver() end
+     if info.finishedFunc then info.finishedFunc(info.finishedArg1, info.finishedArg2, info.finishedArg3, info.finishedArg4) end
 				end
 			end
 		end
@@ -61,6 +62,12 @@ function FADE:Update(elapsed)
 end
 
 function db.Alpha.Goal(frame) return active[frame] and active[frame].endAlpha end
+
+-- A replaced or cancelled fade discards its observer along with its state.
+function db.Alpha.WhenSettled(frame,goal,callback)
+ local info=active[frame]
+ if info and info.endAlpha==goal then info.settledObserver=callback;return true end
+end
 
 function db.Alpha.Cancel(frame, alpha)
 	FADE:Remove(frame)

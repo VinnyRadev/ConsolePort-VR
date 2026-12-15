@@ -216,8 +216,9 @@ end
 
 function CPHintFocusMixin:HideHints()
 	if self.hints then
-		for key in pairs(hints) do
+		for key in pairs(self.hints) do
 			self.handle:RemoveHint(key)
+			if CPAPI and CPAPI.JournalReadback then CPAPI.JournalReadback('hintRelease',self.handle,key) end
 		end
 	end
 end

@@ -223,12 +223,12 @@ db:Register('Variables', CPAPI.Callable({
 	trgtShowInteractNameplate = _{Bool(not not CPAPI.IsRetailVersion);
 		name = 'Interact Tooltip on Name Plate';
 		desc = 'Attach the interact tooltip to the name plate of the unit, when it has one.';
-		hide = not CPAPI.IsRetailVersion;
+		hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverInteractPlate);
 	};
 	trgtShowMinimalInteractNamePlate = _{Bool(not not CPAPI.IsRetailVersion);
 		name = 'Interact Tooltip Without Background';
 		desc = 'Remove the background of the interact tooltip while it sits on a name plate.';
-		hide = not CPAPI.IsRetailVersion;
+		hide = not (CPAPI.IsRetailVersion or CPAPI.HasForeverInteractPlate);
 		deps = { trgtShowInteractNameplate = true };
 	};
 	trgtTooltipOnPlate = _{Bool(CPAPI.IsCamelotVersion or false); hide = true; personalRetained = true; };

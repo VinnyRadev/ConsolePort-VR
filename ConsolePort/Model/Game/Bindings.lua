@@ -200,6 +200,11 @@ if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and SetUIVisibility then
 end
 
 if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
+	if C_EquipmentSet and C_EquipmentSet.GetEquipmentSetIDs and C_EquipmentSet.GetEquipmentSetInfo and C_EquipmentSet.UseEquipmentSet then
+		local gear=CreateFrame('Button','ConsolePortEquipmentSetRing',UIParent,'SecureHandlerClickTemplate')
+		gear:RegisterForClicks('AnyUp')
+		table.insert(Bindings.Special,{binding='CLICK ConsolePortEquipmentSetRing:LeftButton',name='Equipment Set Ring'})
+	end
 	local communication=CreateFrame('Button','ConsolePortCommunicationRing',UIParent,'SecureHandlerClickTemplate')
 	communication:RegisterForClicks('AnyUp')
 	table.insert(Bindings.Special,{binding='CLICK ConsolePortCommunicationRing:LeftButton',name='Communication Ring'})
@@ -259,11 +264,14 @@ if CPAPI.IsRetailVersion or (CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.sma
 	db:RegisterCallback('OnDataLoaded', configureFishing, controller)
 end
 
-if CPAPI.IsRetailVersion then
+if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
 	if CameraZoomOut then
 		local camera = CreateFrame('Button', 'ConsolePortCameraClearance', UIParent)
 		camera:RegisterForClicks('LeftButtonUp')
-		camera:SetScript('OnClick', function() CameraZoomOut(2) end)
+		camera:SetScript('OnClick', function()
+			CameraZoomOut(2)
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('cameraBack','requested','zoom out', 'unverified') end
+		end)
 		table.insert(Bindings.Special, {binding = 'CLICK ConsolePortCameraClearance:LeftButton'; name = 'Move camera back';})
 	end
 	local friendly = CreateFrame('Button', 'ConsolePortFriendlyTarget', UIParent, 'SecureActionButtonTemplate')
@@ -882,7 +890,10 @@ do local function custom(id) return ([[Interface\AddOns\ConsolePort_Bar\Assets\T
 	Bindings.DefaultIcons['CLICK ConsolePortCommunicationRing:LeftButton'] = Bindings.CustomIcons.Chat
 	-- Named ring shortcuts share these defaults with nested slices and the editor.
 	-- The saved binding icon table takes precedence over every default.
+	local gearIcon=client 'INV_Helmet_08'
+	Bindings.DefaultIcons['CLICK ConsolePortEquipmentSetRing:LeftButton'] = gearIcon
 	for setID, icon in pairs({
+		['~Equipment'] = gearIcon;
 		['~Communication'] = Bindings.CustomIcons.Chat;
 		['~Consumables'] = client 'INV_Potion_51';
 		Smart         = client 'INV_Misc_Spyglass_03';
