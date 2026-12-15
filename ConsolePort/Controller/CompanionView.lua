@@ -92,6 +92,7 @@ function View:Select(pet)
 	self.familyIcon='Interface\\PetBattles\\PetIcon-'..suffix
 	local ids=C_PetJournal.GetPetAbilityList and C_PetJournal.GetPetAbilityList(pet.species)
 	self.effects=db.CompanionEffects:Resolve(pet,ids)
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('fxPlan',self.effects,pet.family,pet.species) end
 	for i,s in ipairs(self.slots) do
 		s:Show()
 		local icon
@@ -148,6 +149,7 @@ function View:Ability(i,now)
     local duration=durations[i]
     if effect then duration=duration*(.91+.12*(self.model.heightRatio or .75)+.025*effect.variant) end
     self:Animate(effect and effect.animation or anims[i]);self.animEnd=now+duration;self.effect=now;self.duration=duration;self.effectRole=i
+    if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('companionFX','animation requested',i,self.effectRole,duration) end
     
     local c=effect and effect.style or colors[self.pet.family] or colors[6]
     for j,p in ipairs(self.particles) do
@@ -165,6 +167,12 @@ function View:DrawEffects(now)
     if t>=1 then
         self.effect=nil
         for _,p in ipairs(self.particles) do p:Hide() end
+        if CPAPI.JournalReadback then CPAPI.JournalReadback('effectEnd',self.particles,self.effectRole) end
+        if CPAPI.JournalCheckpoint then
+            local particle=self.particles[1]
+            local still=particle and particle.IsShown and particle:IsShown()
+            CPAPI.JournalCheckpoint('companionFX',still and 'incomplete' or 'animation expired',self.effectRole,still)
+        end
         self.help:SetText('');return
     end
     local role=self.effectRole

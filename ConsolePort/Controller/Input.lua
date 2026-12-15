@@ -204,6 +204,7 @@ function InputMixin:RefreshOverride(reassert)
 	if not winner then
 		self:SetAttribute(CPAPI.ActionTypeRelease, nil)
 		self:ClearOverrideBinding()
+		if previous and CPAPI.JournalReadback then CPAPI.JournalReadback('bindingRelease',self) end
 		return
 	end
 	if resuming and previous == winner and winner.clear then winner.clear(self) end

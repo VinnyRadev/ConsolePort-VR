@@ -42,7 +42,9 @@ function Movement:OnDataLoaded()
 	CPAPI.RegisterFrameForUnitEvents(self, self.Events, 'player')
 	self:RegisterEvent('PLAYER_REGEN_DISABLED')
 	self:RegisterEvent('PLAYER_REGEN_ENABLED')
-	if CPAPI.IsRetailVersion then self:RegisterEvent('PLAYER_ENTERING_WORLD') end
+	if CPAPI.IsModernVersion and UnitInVehicle and UnitInVehicleControlSeat and UnitCastingInfo and UnitChannelInfo then
+		self:RegisterEvent('PLAYER_ENTERING_WORLD')
+	end
 	return CPAPI.BurnAfterReading;
 end
 
@@ -204,7 +206,7 @@ end
 
 function Movement:PLAYER_ENTERING_WORLD()
 	-- A loading screen can interrupt both the cast-stop and vehicle-exit events.
-	self.fmVehicleOverride = UnitInVehicle('player') and UnitInVehicleControlSeat('player') or nil
+	self.fmVehicleOverride = CPAPI.Scrub(UnitInVehicle('player')) and CPAPI.Scrub(UnitInVehicleControlSeat('player')) or nil
 	self.fmSpellOverride = (CPAPI.Scrub(UnitCastingInfo('player')) or CPAPI.Scrub(UnitChannelInfo('player'))) and true or nil
 	self:UpdateTurnWithCamera()
 end

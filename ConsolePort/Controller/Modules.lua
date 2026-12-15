@@ -99,6 +99,10 @@ end
 function Modules:Load(entry)
 	if self:IsLoaded(entry) then return true end;
 	local ok, loaded, reason = pcall(C_AddOns.LoadAddOn, entry.addon)
+	if CPAPI.JournalCheckpoint then
+		local registered=not not self:IsLoaded(entry)
+		CPAPI.JournalCheckpoint('module',not ok and 'rejected' or registered and 'observed' or 'incomplete',true,registered,entry.addon)
+	end
 	if not ok or not loaded then
 		local cause = ok and (_G['ADDON_'..tostring(reason)] or tostring(reason)) or tostring(loaded)
 		CPAPI.OptionalFault(entry.addon,cause)

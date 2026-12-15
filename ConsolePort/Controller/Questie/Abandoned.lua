@@ -528,7 +528,14 @@ SlashCmdList.QUESTIEAUTOHIDE = function(msg)
         for id in pairs(db.hidden) do release(id,true) end
         pending = {}
         snapshots = {}
-        say("Auto-hide list cleared.")
+        local remaining=0
+        for _ in pairs(db.hidden) do remaining=remaining+1 end
+        if remaining==0 then
+            report("reset","hidden list cleared");say("Auto-hide list cleared.")
+        else
+            report("reset","hidden entries remain")
+            say("Unhide requested. Remaining hidden quests: "..remaining..".")
+        end
     elseif command == "list" then
         local ids = {}
         for id in pairs(db.hidden) do ids[#ids + 1] = id end

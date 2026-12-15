@@ -14,36 +14,44 @@ local settings = {
  RESURRECT_REQUEST={'retailResurrect'},
 }
 if RetrieveCorpse and CPAPI.IsEventValid('CORPSE_IN_RANGE') then settings.CORPSE_IN_RANGE={'retailResurrect'} end
-local close = {MERCHANT_CLOSED={'repair','junk'},MAIL_CLOSED={'mail'},BANKFRAME_CLOSED={'deposit'},
+local close = {MERCHANT_CLOSED={'repair','junk'},MAIL_CLOSED={'mail'},BANKFRAME_CLOSED={'deposit','depositWarbound'},
  LOOT_CLOSED={'loot'},READY_CHECK_FINISHED={'ready'},QUEST_FINISHED={'quest'}}
-local stateEvents={PLAYER_TARGET_CHANGED=true,PLAYER_REGEN_DISABLED=true,GAME_PAD_CONNECTED=true,GAME_PAD_DISCONNECTED=true,PLAYER_ENTERING_WORLD=true}
+local stateEvents={PLAYER_CONTROL_LOST=true,UNIT_ENTERED_VEHICLE=true,PLAYER_TARGET_CHANGED=true,PLAYER_REGEN_DISABLED=true,GAME_PAD_CONNECTED=true,GAME_PAD_DISCONNECTED=true,PLAYER_ENTERING_WORLD=true}
 local stateTimer
 local outcomes = {LOOT_SLOT_CLEARED='loot',PLAYER_ALIVE='resurrect',PLAYER_UNGHOST='resurrect',READY_CHECK_CONFIRM='ready',
- QUEST_TURNED_IN='quest',MERCHANT_UPDATE='repair',MAIL_INBOX_UPDATE='mail',BAG_UPDATE_DELAYED='junk'}
+ QUEST_ACCEPTED='questShare',QUEST_TURNED_IN='quest',MERCHANT_UPDATE='repair',MAIL_INBOX_UPDATE='mail',BAG_UPDATE_DELAYED='junk'}
 local function enabled(k)
  return (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures[k]) and db(k)
 end
+local observing=false
 local function protect(fn,...)
  if not store then return end
- local ok = pcall(fn,...)
+ if observing then
+  store.healthReentrant=(tonumber(store.healthReentrant) or 0)+1
+  return
+ end
+ observing=true
+ local ok,why = pcall(fn,...)
  if not ok then
   store.observerErrors=(tonumber(store.observerErrors) or 0)+1
+  if CPAPI.JournalInternalFailure then CPAPI.JournalInternalFailure('health',why) end
   if store.healthObserverSession~=session then
    store.healthObserverSession=session
    pcall(finding,'journal','OBSERVER_PARTIAL','Readable contract inputs','observation interrupted','insufficient evidence','JournalHealth','warning')
   end
  end
+ observing=false
 end
 local function count(id,key)
  local s=stats[id]
- if not s then s={};stats[id]=s end
- s[key]=(s[key] or 0)+1
+ if type(s)~='table' then s={};stats[id]=s end
+ s[key]=(tonumber(s[key]) or 0)+1
  if CPAPI.JournalRecording() then trace('health',id,key) end
  return s
 end
 local function issue(id,code,expect,actual,confirmed)
  local s=count(id,confirmed and 'failures' or 'anomalies')
- s.streak=(s.streak or 0)+1;s.lastFailure=time();s.lastFailureSession=session
+ s.streak=(tonumber(s.streak) or 0)+1;s.lastFailure=time();s.lastFailureSession=session
  local sample=finding('health',code,expect,actual,confirmed and 'confirmed failure' or 'suspected anomaly',id,'warning')
  if sample then
   sample.feature=id;sample.stage=code
@@ -54,12 +62,23 @@ local function issue(id,code,expect,actual,confirmed)
   end
  end
 end
+local function stage(id,phase,detail)
+ if CPAPI.JournalStage then CPAPI.JournalStage('service.'..id,phase,detail) end
+end
+local function releaseTimer(t)
+ if t and not pcall(t.Cancel,t) and CPAPI.JournalInternalFailure then CPAPI.JournalInternalFailure('timer cleanup') end
+end
 local function cancel(id,why)
  local p=pending[id]
  if not p then return end
  pending[id]=nil
- if id=='junk' and listeners.BAG_UPDATE_DELAYED then frame:UnregisterEvent('BAG_UPDATE_DELAYED') end
- if p.timer then p.timer:Cancel() end
+ if why~='completedWindows' then
+  stage(id,why=='nativeRestriction' and 'restricted' or why=='closed' and 'interrupted' or why,why)
+ end
+ releaseTimer(p.timer)
+ if (id=='junk' or id=='depositWarbound') and not pending.junk and not pending.depositWarbound and listeners.BAG_UPDATE_DELAYED then
+  frame:UnregisterEvent('BAG_UPDATE_DELAYED')
+ end
  count(id,why)
 end
 local function registered(event)
@@ -136,7 +155,7 @@ local expected={CORPSE_IN_RANGE='resurrect',QUEST_COMPLETE='quest',RESURRECT_REQ
 local trials={}
 local function stopTrial(name,why)
  local t=trials[name]
- if t then trials[name]=nil;t.timer:Cancel();count(expected[name],why) end
+ if t then trials[name]=nil;releaseTimer(t.timer);count(expected[name],why) end
 end
 local function trial(name)
  local id=expected[name]
@@ -150,19 +169,20 @@ local function trial(name)
   delay=math.min(60,math.max(1,(CPAPI.Scrub(GetCorpseRecoveryDelay()) or 0)+1))
  elseif not eligible then count(id,'ineligibleOrComplete');return end
  local s=stats[id];local before=s and s.attempts or 0
- local t={attempted=recentAttempt[id]==GetTime()};trials[name]=t
+ local t={attempted=recentAttempt[id]==GetTime()}
  t.timer=C_Timer.NewTimer(delay,function()
   if trials[name]~=t then return end
   trials[name]=nil
   protect(function()
    if not supported(name) or (id~='resurrect' and InCombatLockdown()) then count(id,'restricted');return end
-   if checks[name]() and (not stats[id] or stats[id].attempts==before) then
+   if checks[name]() and ((stats[id] and stats[id].attempts or 0)==before) then
     -- A handler may precede the observer in the same dispatch. In that case
     -- its receipt and attempt were already recorded; never report it missing.
     if not t.attempted then issue(id,'ELIGIBLE_NO_ATTEMPT','Attempt while independently eligible',name,false) end
    else count(id,'settledOrIneligible') end
   end)
  end)
+ if t.timer then trials[name]=t else count(id,'unverified') end
 end
 
 local function opportunity(event)
@@ -177,8 +197,10 @@ local function opportunity(event)
  trial(event)
  local o=opportunities[event]
  if not o then
-  o={total=0,eligible=0};opportunities[event]=o
+  o={total=0,eligible=0}
   o.timer=C_Timer.NewTimer(0,function() protect(settle,event) end)
+  if not o.timer then count(event,'unverified');return end
+  opportunities[event]=o
  end
  o.total=o.total+1
  if InCombatLockdown() and event~='RESURRECT_REQUEST' and event~='CORPSE_IN_RANGE' and event~='MAIL_SHOW' and event~='PLAYER_DEAD'
@@ -192,33 +214,53 @@ local function result(id,p,event,arg)
   local dead=UnitIsDeadOrGhost('player');return readable(dead) and dead==false
  elseif id=='repair' and MerchantFrame and MerchantFrame:IsShown() and CanMerchantRepair() then
   local cost=GetRepairAllCost();return readable(cost) and cost==0
- elseif id=='ready' and GetReadyCheckStatus then return GetReadyCheckStatus('player')=='ready'
+ elseif id=='ready' and GetReadyCheckStatus then local status=GetReadyCheckStatus('player');return readable(status) and status=='ready'
+ elseif id=='questShare' then return event=='QUEST_ACCEPTED' and readable(arg) and arg~=nil and arg==p.key
+ elseif id=='release' and UnitIsGhost then
+  local ghost=UnitIsGhost('player');return readable(ghost) and ghost==true
+ elseif (id=='questProgress' or id=='questGossip') and GetQuestID and
+ (event=='QUEST_COMPLETE' or id=='questGossip' and event=='QUEST_PROGRESS') then
+  local current=GetQuestID();return readable(current) and current and current>0 and current==p.key
+ elseif id=='depositWarbound' and p.item and C_Container then
+  local info=C_Container.GetContainerItemInfo(p.key,p.slot)
+  if not info then return true end
+  local guid=C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(p.key,p.slot))
+  return readable(guid) and guid and guid~=p.item
  elseif id=='quest' then return event=='QUEST_TURNED_IN' and readable(arg) and arg~=nil and arg==p.key
  elseif id=='junk' and MerchantFrame and MerchantFrame:IsShown() then
   local info=C_Container.GetContainerItemInfo(p.key,p.slot)
   return not info or (readable(info.itemID) and info.itemID~=p.item)
- elseif id=='mail' and GetInboxNumItems then return GetInboxNumItems()==0 end
+ elseif id=='mail' and GetInboxNumItems then local n=GetInboxNumItems();return readable(n) and n==0 end
 end
 local function observe(id,event,arg)
  local p=pending[id]
  if not p or not result(id,p,event,arg) then return end
- local s=count(id,'outcomeObserved')
- s.streak=0;s.lastSuccess=time();s.lastDuration=GetTime()-p.start
+ -- A cleared slot can also mean a lost roll or a bag rearrangement. Empty mail
+ -- is not proof of delivery. The visit owners check balances independently.
+ local partial=id=='loot' and 'slotCleared' or (id=='junk' or id=='depositWarbound') and 'slotChanged' or id=='mail' and 'inboxEmpty'
+ local s=count(id,partial or 'outcomeObserved')
+ s.lastDuration=GetTime()-p.start
+ if not partial then s.streak=0;s.lastSuccess=time() end
+ stage(id,partial and 'partial' or 'confirmed',partial or event)
  cancel(id,'completedWindows')
 end
-local windows={loot=5,repair=5,resurrect=15,quest=8,ready=5,mail=30,junk=5}
-local allowed={summon=true,deposit=true,depositWarbound=true,release=true,gossip=true,questGossip=true,questProgress=true}
+local windows={questProgress=8,questGossip=8,questShare=8,release=8,depositWarbound=5,loot=5,repair=5,resurrect=15,quest=8,ready=5,mail=30,junk=5}
+local allowed={summon=true,deposit=true,gossip=true}
 local function attempt(id,key,slot,item)
  if not windows[id] and not allowed[id] then return end
  count(id,'attempts');recentAttempt[id]=GetTime()
- if not windows[id] then count(id,'outcomeUnavailable');return end
+ if not windows[id] then count(id,'outcomeUnavailable');stage(id,'unverified','request only');return end
  if pending[id] then
   -- Junk sales can involve many stacks. Sample the first unresolved stack only.
-  if id=='junk' or id=='loot' then count(id,'unsampled');return end
+  if id=='junk' or id=='loot' or id=='depositWarbound' then count(id,'unsampled');return end
   cancel(id,'superseded')
  end
- local p={key=key,slot=slot,item=item,start=GetTime()};pending[id]=p
- if id=='junk' and listeners.BAG_UPDATE_DELAYED then frame:RegisterEvent('BAG_UPDATE_DELAYED') end
+ if not readable(key) or not readable(slot) or not readable(item) then
+  count(id,'outcomeUnavailable');stage(id,'restricted','identity unavailable');return
+ end
+ if id=='questProgress' and GetQuestID then key=GetQuestID();if not readable(key) then key=nil end end
+ local p={key=key,slot=slot,item=item,start=GetTime()}
+ stage(id,'attempt',type(key)=='number' and key or nil)
  p.timer=C_Timer.NewTimer(windows[id],function()
   if pending[id]~=p then return end
   protect(observe,id,'deadline')
@@ -241,6 +283,13 @@ local function attempt(id,key,slot,item)
    protect(cancel,id,'unverified')
   end
  end)
+ if not p.timer then count(id,'unverified');stage(id,'unverified','timer unavailable');return end
+ pending[id]=p
+ if (id=='junk' or id=='depositWarbound') and listeners.BAG_UPDATE_DELAYED and not frame:IsEventRegistered('BAG_UPDATE_DELAYED') then
+  if not pcall(frame.RegisterEvent,frame,'BAG_UPDATE_DELAYED') or not frame:IsEventRegistered('BAG_UPDATE_DELAYED') then
+   store.health.registrationFailures=store.health.registrationFailures+1
+  end
+ end
 end
 function H.ResurrectionBlocked()
  protect(function()
@@ -275,20 +324,35 @@ local function ring(key,set,signatures)
 end
 function H.Ring(...) protect(ring,...) end
 local function clear()
- if stateTimer then stateTimer:Cancel();stateTimer=nil end
+ if stateTimer then releaseTimer(stateTimer);stateTimer=nil end
  for id in pairs(pending) do cancel(id,'interrupted') end
- for event,o in pairs(opportunities) do o.timer:Cancel();opportunities[event]=nil end
+ for event,o in pairs(opportunities) do opportunities[event]=nil;releaseTimer(o.timer) end
  for name in pairs(trials) do stopTrial(name,'interrupted') end
  wipe(recentAttempt);wipe(handlers)
 end
 function H.Reset() protect(clear);if stats then wipe(stats) end end
 local function event(name,arg)
  if name=='PLAYER_LOGOUT' or name=='PLAYER_LEAVING_WORLD' or name=='LOADING_SCREEN_ENABLED' then clear();return end
+ -- Independent opportunity check. A missing bar module cannot report its own absence.
+ if (name=='PLAYER_ENTERING_WORLD' or name=='PLAYER_CONTROL_LOST' or name=='UNIT_ENTERED_VEHICLE' and arg=='player')
+ and ConsolePortBarManager and CPAPI.JournalCheckpoint then
+  local exit=ConsolePortVehicleExitIndicator
+  local taxi=CPAPI.RequestTaxiStop and UnitOnTaxi('player')
+  local vehicle=CanExitVehicle and CanExitVehicle()
+  local expected=taxi and 'taxi' or vehicle and 'vehicle' or 'idle'
+  local registered=exit and exit:IsEventRegistered('PLAYER_CONTROL_GAINED')
+  CPAPI.JournalCheckpoint('transportRegistration',registered and 'registered' or expected=='idle' and 'unverified' or 'incomplete',
+   expected,not not registered,CPAPI.IsCamelotVersion and 'Forever' or 'Retail')
+ end
  if stateEvents[name] and not stateTimer and (ConsolePortBarManager and ConsolePortBarManager.hudDimmed or
  (name=='GAME_PAD_CONNECTED' or name=='GAME_PAD_DISCONNECTED' or name=='PLAYER_ENTERING_WORLD') and CPAPI.GetCompanionControllerIDs) then
   stateTimer=C_Timer.NewTimer(0,function() protect(state) end)
  end
  if name=='RESURRECT_REQUEST' then cancel('resurrect','superseded') end
+ if name=='PLAYER_ALIVE' then observe('release',name)
+ elseif name=='QUEST_COMPLETE' or name=='QUEST_PROGRESS' then
+  observe('questGossip',name);observe('questProgress',name)
+ elseif name=='BAG_UPDATE_DELAYED' then observe('depositWarbound',name) end
  if settings[name] then opportunity(name) end
  local id=outcomes[name]
  if id and pending[id] then observe(id,name,arg) end
@@ -312,32 +376,35 @@ local function nativeOffer(which)
 	if not registered(eventName) then issue('resurrect','OFFER_WITHOUT_LISTENER','World service subscribed to '..eventName,which,true) end
 end
 function H.Init(s,serial,v,b,f,report,note)
+ if store and stats then protect(clear) end
+ wipe(listeners)
  store,session,frame,finding,trace=s,serial,f,report,note
  if type(s.health)~='table' or s.health.version~=v or s.health.build~=b or type(s.health.features)~='table' then
+  if type(s.health)=='table' and type(s.health.features)=='table' then s.previousHealth=s.health end
   s.health={version=v,build=b,features={}}
  end
  stats=s.health.features
  if not watchingDialogs and hooksecurefunc and type(StaticPopup_Show)=='function' then
-  watchingDialogs=true
-  hooksecurefunc('StaticPopup_Show',function(which) if not (issecretvalue and issecretvalue(which)) and offers[which] then protect(nativeOffer,which) end end)
+  watchingDialogs=pcall(hooksecurefunc,'StaticPopup_Show',function(which) if not (issecretvalue and issecretvalue(which)) and offers[which] then protect(nativeOffer,which) end end)
  end
  local valid,checked=0,0
  for _,row in ipairs(s.records) do
   checked=checked+1
   if type(row)=='table' and type(row.id)=='string' and type(row.code)=='string' then valid=valid+1 end
  end
- s.health.invalidRecords=checked-valid
- s.health.registrationFailures=0
+ s.health.invalidRecords=checked-valid+(s.monitor and s.monitor.invalid or 0)
+ s.health.registrationFailures=(hooksecurefunc and type(StaticPopup_Show)=='function' and not watchingDialogs) and 1 or 0
  for _,group in ipairs({settings,outcomes,close,stateEvents}) do
   for name in pairs(group) do
    if CPAPI.IsEventValid(name) then
     listeners[name]=true
     if name~='BAG_UPDATE_DELAYED' and not frame:IsEventRegistered(name) then
      local ok=pcall(frame.RegisterEvent,frame,name)
-     if not ok or not frame:IsEventRegistered(name) then s.health.registrationFailures=s.health.registrationFailures+1 end
+     if not ok or not frame:IsEventRegistered(name) then s.health.registrationFailures=(tonumber(s.health.registrationFailures) or 0)+1 end
     end
    end
   end
  end
+ s.health.initializedSession=serial
 end
 function H.Watches(name) return listeners[name] end

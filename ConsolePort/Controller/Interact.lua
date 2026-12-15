@@ -44,6 +44,28 @@ end
 
 db:RegisterSafeCallback('Settings/interactButton', Interact.OnDataLoaded, Interact)
 db:RegisterSafeCallback('Settings/interactCondition', Interact.OnDataLoaded, Interact)
+-- One request per taxi flight, shared by the toolbar, radial and secure HUD button.
+-- Returning from the request does not tell us whether Blizzard accepted a stop.
+if CPAPI.IsModernVersion and UnitOnTaxi and TaxiRequestEarlyLanding then
+	function CPAPI.RequestTaxiStop()
+		if not UnitOnTaxi('player') or CPAPI.taxiStopRequested then return end
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('taxiStop','requested','next flight point') end
+		TaxiRequestEarlyLanding()
+		CPAPI.taxiStopRequested=true
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('taxiStop','request returned','next flight point','unverified') end
+		print('Taxi: Stop at next flight point requested.')
+	end
+	function CPAPI.ObserveTaxiEnd()
+		if CPAPI.taxiStopRequested and not UnitOnTaxi('player') then
+			CPAPI.taxiStopRequested=nil
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('taxiStop','flight ended','next flight point','stop location unverified') end
+		end
+	end
+	Interact:RegisterEvent('PLAYER_CONTROL_GAINED')
+	Interact:HookScript('OnEvent',function(_,event)
+		if event=='PLAYER_CONTROL_GAINED' then CPAPI.ObserveTaxiEnd() end
+	end)
+end
 -- One secure transition per combat entry. References are installed outside
 -- lockdown; quest offers, reward panels and generic popups never enter this list.
 if CPAPI.IsRetailVersion then
@@ -79,16 +101,21 @@ if CPAPI.IsRetailVersion then
 			end
 		end,30)
 	end
-	function CPAPI.RequestTaxiStop()
-		if not UnitOnTaxi('player') or CPAPI.taxiStopRequested then return end
-		TaxiRequestEarlyLanding()
-		CPAPI.taxiStopRequested=true
-		print('Taxi: Stop at next flight point requested.')
-	end
+end
+
+if CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion then
 	local panels = {'CharacterFrame','PlayerSpellsFrame','CollectionsJournal','WorldMapFrame',
 		'AchievementFrame','ProfessionsFrame','ProfessionsBookFrame','PVEFrame','PVPUIFrame',
 		'EncounterJournal','CalendarFrame','FriendsFrame','CommunitiesFrame','HousingDashboardFrame',
 		'ArchaeologyFrame','ConsolePortConfig'}
+	if CPAPI.IsCamelotVersion then
+		-- Only menu destinations. Quest offers, rewards and shared prompts
+		-- have distinct owners and must survive the transition.
+		for _,name in ipairs({'SpellBookFrame','PlayerTalentFrame','LFGParentFrame','LegacySystemFrame',
+			'GuildFrame','QuestLogFrame','PVPFrame','TradeSkillFrame'}) do
+			panels[#panels+1]=name
+		end
+	end
 	local owner = CreateFrame('Frame',nil,UIParent,'SecureHandlerStateTemplate')
 	local registered={}
 	local function loadPanels()
@@ -110,16 +137,30 @@ if CPAPI.IsRetailVersion then
 			end
 		end
 	]]):format(#panels))
-	owner:RegisterEvent('PLAYER_CONTROL_GAINED')
 	owner:RegisterEvent('ADDON_LOADED')
 	owner:RegisterEvent('PLAYER_REGEN_ENABLED')
 	owner:RegisterEvent('PLAYER_REGEN_DISABLED')
 	owner:SetScript('OnEvent',function(_,event)
-		if event=='PLAYER_CONTROL_GAINED' then
-			if not UnitOnTaxi('player') then CPAPI.taxiStopRequested=nil end
-		elseif event=='PLAYER_REGEN_DISABLED' then
-			for _,panel in pairs(registered) do
-				if not panel:IsForbidden() and not panel:IsProtected() and panel:IsShown() then panel:Hide() end
+		if event=='PLAYER_REGEN_DISABLED' then
+			local changed
+			for i,panel in pairs(registered) do
+				if not panel:IsForbidden() and panel:IsShown() then
+					changed=true
+					if not panel:IsProtected() then panel:Hide() end
+				end
+			end
+			if changed and CPAPI.JournalCheckpoint then
+				CPAPI.JournalCheckpoint('combatPanels','requested','menu panels hidden')
+				-- The secure state driver and the combat event can run in either order.
+				C_Timer.After(0,function()
+					if not InCombatLockdown() then return end
+					for i,panel in pairs(registered) do
+						if not panel:IsForbidden() and panel:IsVisible() then
+							return CPAPI.JournalCheckpoint('combatPanels','incomplete','menu panels hidden',panels[i])
+						end
+					end
+					CPAPI.JournalCheckpoint('combatPanels','observed','menu panels hidden','none visible')
+				end)
 			end
 		elseif not InCombatLockdown() then loadPanels() end
 	end)

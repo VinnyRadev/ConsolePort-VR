@@ -11,7 +11,7 @@ keyObserver:EnableKeyboard(true)
 local enabled, ticker, profile, pending, deadline, baseline, manual
 local manualZoomProfile, afkCommandedDistance
 local motion, pitchStop, yaw, alpha, originalAlpha
-local profileGoal, observedDistance, settlingSince
+local profileGoal, observedDistance, settlingSince, checkDistanceAt, unsettledGoal
 local submittedDistance, submittedAt
 local appliedAlpha
 local extraZoom, internalZoom, lastZoomTime, lastDirection
@@ -41,8 +41,23 @@ local function controlledVehicle()
 		or (HasOverrideActionBar and HasOverrideActionBar()))
 end
 
+local seatPitch, batterySeat
+-- The Battery reports no adjustable pitch. Blizzard still owns its gun camera.
+local function isBattery(guid)
+ if not CPAPI.IsRetailVersion then return false end
+ guid=CPAPI.Scrub(guid) or (UnitGUID and CPAPI.Scrub(UnitGUID('vehicle')))
+ if type(guid)=='string' and select(6,strsplit('-',guid))=='122789' then return true end
+ return UnitName and CPAPI.Scrub(UnitName('vehicle'))=='Lightforged Battery'
+end
+local function nativeAim()
+ if seatPitch or batterySeat then return true end
+ if IsVehicleAimAngleAdjustable and CPAPI.Gameplay.vehicle() then
+  return CPAPI.Scrub(IsVehicleAimAngleAdjustable()) == true
+ end
+end
+
 local function protectedView()
-	return loading or (lostControl and not controlledVehicle()) or cinema or visible(CinematicFrame) or visible(MovieFrame)
+	return loading or nativeAim() or (lostControl and not controlledVehicle()) or cinema or visible(CinematicFrame) or visible(MovieFrame)
 		or (CPAPI.Gameplay.vehicle() and not controlledVehicle()) or UnitOnTaxi('player')
 		or (HasVehicleActionBar and HasVehicleActionBar() and not controlledVehicle())
 		or (not controlledVehicle() and HasOverrideActionBar and HasOverrideActionBar() and not (HasTempShapeshiftActionBar and HasTempShapeshiftActionBar()))
@@ -108,9 +123,13 @@ local function stopMotion()
 	motion = nil
 end
 
+function CPAPI.GetSeatCameraObservation()
+ return enabled and (profile or 'pending') or 'disabled',not not pitchStop,not not yaw
+end
 local function stopEffects()
 	submittedDistance, submittedAt = nil, nil
-	profileGoal, observedDistance, settlingSince = nil, nil, nil
+	checkDistanceAt=nil
+	profileGoal, observedDistance, settlingSince, unsettledGoal = nil, nil, nil, nil
 	afkCommandedDistance = nil
 	if extraZoom then extraZoom:Cancel(); extraZoom=nil end
 	stopMotion()
@@ -209,7 +228,16 @@ local function update(_, dt)
 		m.lastPosition, m.lastProgress = actual, m.elapsed
 	end
 	if (not m.queuedOrigin and remaining <= .035) or budget <= .001 or m.elapsed - m.lastProgress > 2 then
-		CPAPI.JournalCamera(profile,m.target,actual,m.elapsed-m.lastProgress>2 and remaining>.035 and budget>.001)
+		local timeout=m.elapsed-m.lastProgress>2 and remaining>.035 and budget>.001
+		-- Keep the timeout evidence and take the same passive settled reading
+		-- after a long frame as after a normal finish. Never issue another move here.
+		checkDistanceAt=not manual and profileGoal==m.target and profile~='AFK'
+			and math.abs(m.target-actual)>.08 and GetTime()+.6 or nil
+		if CPAPI.JournalReadback and (timeout or checkDistanceAt) then CPAPI.JournalReadback('zoomPath',m,actual,timeout) end
+		CPAPI.JournalCamera(profile,m.target,actual,timeout,not timeout and checkDistanceAt~=nil)
+		if (timeout or checkDistanceAt) and CPAPI.JournalCheckpoint then
+			CPAPI.JournalCheckpoint('zoomBudget',timeout and 'stalled' or 'unverified',distance,m.sent,m.queuedOrigin and 'queued' or 'direct')
+		end
 		observedDistance, settlingSince = actual, nil
 		stopMotion()
 		if not afk then frame:SetScript('OnUpdate', nil) end
@@ -217,7 +245,7 @@ local function update(_, dt)
 	end
 	local ahead = math.max(0, m.sent - m.direction * (actual - m.start))
 	local step = math.min(distance * ease - m.sent, budget, m.queuedOrigin and budget or remaining, .65 - ahead)
-	if step >= .05 or (t == 1 and step > .001 and step >= budget-.001) then
+	if step >= .05 or (t == 1 and step > .001 and (step >= budget-.001 or not m.queuedOrigin and step >= remaining-.001)) then
 		zoomStep(m.direction, step)
 		m.sent = m.sent + step
 		submittedDistance, submittedAt = m.start + m.direction * m.sent, GetTime()
@@ -290,7 +318,12 @@ enter = function(nextProfile, restoringAFK, commandedDistance, recoveryGoal, arr
 			alpha, appliedAlpha = originalAlpha, originalAlpha
 		end
 	end
-	profileGoal, observedDistance = goal, actual
+	profileGoal, observedDistance, unsettledGoal = goal, actual, nil
+	if commandedDistance and math.abs(goal-here)<=.035 and math.abs(goal-actual)>.08 and profile~='AFK' then
+		-- An outstanding command can already equal this goal while native zoom is still moving.
+		checkDistanceAt=GetTime()+.6
+		CPAPI.JournalCamera(profile,goal,actual,false,true)
+	end
 	if math.abs(goal-here) > .035 then
 		motion = {start=here, target=goal, direction=goal>here and 1 or -1, elapsed=0, queuedOrigin=commandedDistance ~= nil,
 			duration=mountTransition and math.max(.75,settings.Duration) or settings.Duration, prevEase=0, sent=0, lastPosition=here, lastProgress=0,
@@ -303,6 +336,22 @@ end
 local function recoverDistance()
 	if manual or not profileGoal or profile == 'AFK' then return end
 	local actual = GetCameraZoom()
+	if checkDistanceAt and (math.abs(actual-profileGoal)<=.08 or GetTime()>=checkDistanceAt) then
+		checkDistanceAt=nil
+		CPAPI.JournalCamera(profile,profileGoal,actual,false)
+		if math.abs(actual-profileGoal)>.08 then
+			unsettledGoal=profileGoal
+			if CPAPI.JournalCheckpoint then
+				local direction=math.abs(actual-observedDistance)<=.035 and 'stationary'
+					or math.abs(actual-profileGoal)<math.abs(observedDistance-profileGoal) and 'approaching' or 'moving away'
+				CPAPI.JournalCheckpoint('zoomReadback','unverified',observedDistance,actual,direction)
+			end
+		end
+	elseif unsettledGoal==profileGoal and math.abs(actual-profileGoal)<=.08 then
+		-- A delayed native return is observable on the existing distance sample.
+		unsettledGoal=nil
+		CPAPI.JournalCamera(profile,profileGoal,actual,false)
+	end
 	local delta = actual - observedDistance
 	if math.abs(actual - profileGoal) <= .08 then
 		observedDistance, settlingSince = actual, nil
@@ -490,6 +539,7 @@ local function readDialogue()
 end
 
 local function resetContext()
+ seatPitch,batterySeat=nil,nil
 	combatFromFlight=nil
 	activityGuid=nil
 	activity,activityOrigin,originProfile,gatherGrace,worldRecovery=nil,nil,nil,nil,nil
@@ -498,7 +548,7 @@ local function resetContext()
 	quest, gossip, boss, cinema, moved, afkDismissed, lastZoomTime, lostControl = nil,nil,nil,nil,nil,nil,nil,nil
 end
 
-frame:SetScript('OnEvent', function(_, event, unit, guid)
+frame:SetScript('OnEvent', function(_, event, unit, guid, control, indicator, vehicleGUID, exit, hasPitch)
 	if event == 'PLAYER_LOGOUT' or event == 'PLAYER_LEAVING_WORLD' then
 		if manualZoomProfile then manualDistance[manualZoomProfile]=GetCameraZoom() end
 		
@@ -506,8 +556,15 @@ frame:SetScript('OnEvent', function(_, event, unit, guid)
 	elseif event == 'PLAYER_ENTERING_WORLD' then
 		local returning=loading
 		stopEffects(); loading, profile, pending = nil, nil, nil
-		resetContext(); readDialogue(); activity=readActivity(); worldRecovery=returning
-	elseif event:find('^UNIT_SPELLCAST_') then
+		resetContext(); batterySeat=isBattery(); readDialogue(); activity=readActivity(); worldRecovery=returning
+	elseif event=='UNIT_ENTERED_VEHICLE' or event=='UNIT_ENTERING_VEHICLE' then
+  if unit~='player' then return end
+  seatPitch=CPAPI.Scrub(hasPitch)==true
+  batterySeat=isBattery(vehicleGUID)
+ elseif event=='UNIT_EXITED_VEHICLE' then
+  if unit~='player' then return end
+  seatPitch,batterySeat=nil,nil
+ elseif event:find('^UNIT_SPELLCAST_') then
 		if unit~='player' then return end
 		local current
 		if event=='UNIT_SPELLCAST_START' or event=='UNIT_SPELLCAST_CHANNEL_START' then
@@ -574,6 +631,7 @@ local function configure()
 	end
 	if not enabled then
 		enabled, baseline = true, GetCameraZoom()
+  batterySeat=isBattery()
 		db:TriggerEvent('OnCameraTravelInterest',true)
 		readDialogue()
 		for _,event in ipairs(events) do
@@ -582,8 +640,8 @@ local function configure()
 		if not CPAPI.IsCamelotVersion or CPAPI.IsEventValid('UNIT_MODEL_CHANGED') then
 			frame:RegisterUnitEvent('UNIT_MODEL_CHANGED', 'player')
 		end
-		for _,event in ipairs({'UNIT_SPELLCAST_START','UNIT_SPELLCAST_STOP','UNIT_SPELLCAST_INTERRUPTED','UNIT_SPELLCAST_FAILED','UNIT_SPELLCAST_CHANNEL_START','UNIT_SPELLCAST_CHANNEL_STOP'}) do
-			frame:RegisterUnitEvent(event,'player')
+		for _,event in ipairs({'UNIT_ENTERING_VEHICLE','UNIT_ENTERED_VEHICLE','UNIT_EXITED_VEHICLE','UNIT_SPELLCAST_START','UNIT_SPELLCAST_STOP','UNIT_SPELLCAST_INTERRUPTED','UNIT_SPELLCAST_FAILED','UNIT_SPELLCAST_CHANNEL_START','UNIT_SPELLCAST_CHANNEL_STOP'}) do
+			if not CPAPI.IsCamelotVersion or CPAPI.IsEventValid(event) then frame:RegisterUnitEvent(event,'player') end
 		end
 		activity=readActivity()
 		ticker = C_Timer.NewTicker(.20,tick)

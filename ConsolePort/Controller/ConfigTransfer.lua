@@ -319,10 +319,14 @@ frame:SetScript('OnEvent',function(_,event)
 				for _,row in ipairs(check.bindings) do
 					if (GetBindingAction(row[1],false,row[2]~=0 and row[2] or nil) or '')~=row[3] then mismatch=row;break end
 				end
+				if CPAPI.JournalCheckpoint then
+					CPAPI.JournalCheckpoint('restoreBindings',mismatch and 'mismatch' or #check.bindings==0 and 'unverified' or 'confirmed',
+						#check.bindings,not mismatch,'changed binding readback only')
+				end
 				if mismatch then
 					CPAPI.JournalFinding('configuration','RESTORE_BINDING_LOST','Binding retained after reload',mismatch[1]..' context '..mismatch[2],'confirmed failure','ConfigTransfer.login','warning')
 				else
-					CPAPI.JournalState('configuration','restoreNativeStage',check.partial and 'partial; applied bindings verified after reload' or 'applied bindings verified after reload')
+					CPAPI.JournalState('configuration','restoreNativeStage',#check.bindings==0 and (check.partial and 'partial; no changed bindings' or 'no changed bindings') or check.partial and 'partial; applied bindings verified after reload' or 'applied bindings verified after reload')
 				end
 				ConsolePortVRTransferState.restoreCheck=nil
 			end

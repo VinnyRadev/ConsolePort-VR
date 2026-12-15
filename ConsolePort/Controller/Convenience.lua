@@ -3,20 +3,28 @@
 ---------------------------------------------------------------
 local _, db, L = ...; L = db.Locale;
 
+local previousPropagation = {}
 local function RestorePointerPropagation(frame)
-	if frame.cpPointerPropagation ~= nil and not InCombatLockdown() then
-		frame:SetPropagateKeyboardInput(frame.cpPointerPropagation)
-		frame.cpPointerPropagation = nil
+	local previous = previousPropagation[frame]
+	if previous == nil then return end
+	if InCombatLockdown() then
+		db:RunSafeKey(frame, RestorePointerPropagation, frame)
+		return
+	end
+	previousPropagation[frame] = nil
+	if frame:GetPropagateKeyboardInput() then frame:SetPropagateKeyboardInput(previous) end
+end
+
+local function AllowPropagation(frame)
+	if not InCombatLockdown() and previousPropagation[frame] == nil then
+		previousPropagation[frame] = frame:GetPropagateKeyboardInput()
+		frame:SetPropagateKeyboardInput(true)
 	end
 end
 
 local function ForwardPointerClick(frame, button)
-	if not CPAPI.IsRetailVersion then return end
-	if db.Gamepad:IsPointerClickChord(button) then
-		if not InCombatLockdown() and frame.cpPointerPropagation == nil then
-			frame.cpPointerPropagation = frame:GetPropagateKeyboardInput()
-			frame:SetPropagateKeyboardInput(true)
-		end
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and db.Gamepad.IsPointerClickChord and db.Gamepad:IsPointerClickChord(button) then
+		AllowPropagation(frame)
 		return true
 	end
 	RestorePointerPropagation(frame)
@@ -61,16 +69,37 @@ do local MovieControls = {
 
 	local function MovieOnGamePadButtonDown(controls, self, button)
 		if ForwardPointerClick(self, button) then return end
+		local binding = GetBindingFromClick(button)
+		if self == CinematicFrame then
+			if CinematicFrame_OnGamePadButtonDown then
+				if InputUtil and InputUtil.IsGamepadUIEnabled() then
+					if GamepadMode.IsBindingGroupActive(self.binding) or button == GAMEPAD_MENU_RIGHT or button == GAMEPAD_FACE_RIGHT then return end
+				elseif binding == 'TOGGLEGAMEMENU' then
+					return
+				end
+			end
+			if not self.isRealCinematic then
+				if IsInCinematicScene() then
+					if not CanCancelScene() then return end
+				elseif not CanExitVehicle() then return end
+			end
+		end
 		if controls.PAD1 and controls.PAD2 then
 			controls.PAD1:SetText(('%s %s'):format(GetBindingText('PAD1', '_ABBR'), YES))
 			controls.PAD2:SetText(('%s %s'):format(GetBindingText('PAD2', '_ABBR'), NO))
 		end
 
-		local binding = GetBindingFromClick(button)
 		if controls[button] then
+			if not controls[button]:IsVisible() then
+				(self.CloseDialog or self.closeDialog):Show()
+				return
+			end
+			if self == CinematicFrame then
+				CPAPI.LastCinematicPad = { at = GetTime(), button = button, confirmVisible = controls[button]:IsVisible() }
+			end
 			controls[button]:Click()
 		elseif ( binding == 'SCREENSHOT' or binding == 'TOGGLEMUSIC' or binding == 'TOGGLESOUND' ) then
-			self:SetPropagateKeyboardInput(true)
+			AllowPropagation(self)
 		else
 			(self.CloseDialog or self.closeDialog):Show()
 		end
@@ -79,7 +108,7 @@ do local MovieControls = {
 	for frame, controls in pairs(MovieControls) do
 		if frame then
 			frame:HookScript('OnGamePadButtonDown', GenerateClosure(MovieOnGamePadButtonDown, controls))
-			if CPAPI.IsRetailVersion then frame:HookScript('OnHide', RestorePointerPropagation) end
+			frame:HookScript('OnHide', RestorePointerPropagation)
 		end
 	end
 end
@@ -239,10 +268,12 @@ function Handler:QUEST_AUTOCOMPLETE(...)
 end
 
 
-if CPAPI.IsRetailVersion and ToggleAllBags and OpenBag then
+if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and ToggleAllBags and OpenBag and IsBagOpen
+	and Enum and Enum.BagIndex and C_Container and C_Container.GetContainerNumSlots then
 	local function openReagentBag()
 		local reagentBag = Enum.BagIndex.ReagentBag
-		if not InCombatLockdown() and reagentBag and IsBagOpen(0) and not IsBagOpen(reagentBag)
+		if not InCombatLockdown() and reagentBag and (not CPAPI.IsCamelotVersion or reagentBag <= (NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or -1))
+			and IsBagOpen(0) and not IsBagOpen(reagentBag)
 			and C_Container.GetContainerNumSlots(reagentBag) > 0 then
 			OpenBag(reagentBag)
 		end
@@ -250,9 +281,19 @@ if CPAPI.IsRetailVersion and ToggleAllBags and OpenBag then
 	if OpenAllBags then hooksecurefunc('OpenAllBags', openReagentBag) end
 end
 
-if CPAPI.IsRetailVersion and IsBagOpen and OpenBag and CloseAllBags then
+if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and IsBagOpen and OpenBag and CloseAllBags and (NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS) then
 	local combatBags = CreateFrame('Frame')
 	local interrupted, internal
+	local function observeBags(bags,open)
+		if not CPAPI.JournalCheckpoint then return end
+		local expected=open and 'previously open bags' or 'closed bags'
+		for _,bag in ipairs(bags) do
+			if (not not IsBagOpen(bag))~=open then
+				return CPAPI.JournalCheckpoint('combatBags','incomplete',expected,bag)
+			end
+		end
+		CPAPI.JournalCheckpoint('combatBags','observed',expected,#bags)
+	end
 	local function abandon() if not internal then interrupted = nil end end
 	for _, name in ipairs({'ToggleAllBags','ToggleBag','OpenBag','OpenAllBags','CloseBag','CloseAllBags','ToggleBackpack','OpenBackpack','CloseBackpack'}) do
 		if type(_G[name])=='function' then hooksecurefunc(name, abandon) end
@@ -269,6 +310,7 @@ if CPAPI.IsRetailVersion and IsBagOpen and OpenBag and CloseAllBags then
 				CloseAllBags()
 				internal=nil
 				interrupted=bags
+				observeBags(bags,false)
 			end
 		elseif event=='PLAYER_REGEN_ENABLED' then
 			local bags=interrupted
@@ -276,6 +318,7 @@ if CPAPI.IsRetailVersion and IsBagOpen and OpenBag and CloseAllBags then
 			if not bags or InCombatLockdown() or UnitIsDeadOrGhost('player') or GameMenuFrame:IsShown()
 				or GetUIPanel and (GetUIPanel('center') or GetUIPanel('left') or GetUIPanel('doublewide')) then return end
 			for _,bag in ipairs(bags) do if not IsBagOpen(bag) then OpenBag(bag) end end
+			observeBags(bags,true)
 		else interrupted=nil end
 	end)
 end

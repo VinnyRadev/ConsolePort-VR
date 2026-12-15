@@ -73,6 +73,10 @@ local function refresh()
 		secondary:SetShown(second~=nil)
 		if second then draw(secondary,2,second,byID[second]) end
 	end
+	if CPAPI.JournalCheckpoint then
+		local two=secondary and secondary:IsShown() or false
+		CPAPI.JournalCheckpoint('battery',two==(second~=nil) and 'observed' or 'mismatch',second~=nil,two,primary.batteryCount)
+	end
 	if primary.dockCount~=#ids then primary.dockCount=#ids;primary.RefreshDock() end
 end
 

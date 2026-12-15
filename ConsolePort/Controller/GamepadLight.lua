@@ -132,7 +132,13 @@ local function paint(time,transition)
 		pattern[index] = color
 	end
 	if color ~= lastColor then
+		if transition and CPAPI.JournalCheckpoint and pattern==purple then
+			CPAPI.JournalCheckpoint('manaLEDWrite','attempt','purple','no return yet','primary')
+		end
 		pad.SetLedColor(color)
+		if transition and CPAPI.JournalCheckpoint and pattern==purple then
+			CPAPI.JournalCheckpoint('manaLEDWrite','request returned','purple','physical output unverified','primary')
+		end
   if transition and CPAPI.JournalLedDelivery then CPAPI.JournalLedDelivery('primary transition write',color,stateNames[pattern]) end
 		-- The partner holds one sample per state. AFK breathing can reach a
 		-- practically dark trough before the two controllers become idle.
@@ -209,14 +215,39 @@ tickLight = function()
 	end
 end
 
-local previousMana,previousManaPattern
+local previousMana,previousManaPattern,previousSource,previousCombat
 refreshLight = function()
 	mountedForLight = CPAPI.Gameplay.mounted()
-	local mana=CPAPI.IsLowMana()
+	-- The HUD publishes its actual decision, including false and unknown.
+	-- Keep the existing independent path when that display does not own mana.
+	local mana,source=CPAPI.ManaPulseActive,CPAPI.ManaPulseSource
+	if not source then mana,source=CPAPI.IsLowMana() end
+	if source and CPAPI.JournalState then CPAPI.JournalState('feedback','manaObservation',source) end
 	local nextPattern=chooseLight(mana)
 	local readable=mana==nil and 'unreadable' or mana and 'belowThreshold' or 'aboveOrNoPool'
 	local decision=mana and stateNames[nextPattern] or nil
-	if readable~=previousMana or decision~=previousManaPattern then
+	local combat=mana==nil and InCombatLockdown() or false
+	if readable~=previousMana or decision~=previousManaPattern or previousSource~=source or combat~=previousCombat then
+		previousCombat=combat
+		previousSource=source
+		if CPAPI.JournalCheckpoint then
+			local why=source
+			if mana==nil and C_Secrets and C_Secrets.ShouldUnitPowerBeSecret then
+				local ok,secret=pcall(C_Secrets.ShouldUnitPowerBeSecret,'player',0)
+				if ok and clean(secret) then why='native mana restricted' end
+			end
+			if mana then
+				CPAPI.JournalCheckpoint('manaDecision',nextPattern==purple and 'accepted' or 'priority',
+					'low mana',stateNames[nextPattern],source)
+			elseif mana==nil then
+				CPAPI.JournalCheckpoint(combat and 'manaUnavailableCombat' or 'manaUnavailableIdle','unverified',
+					'readable threshold',why,stateNames[nextPattern])
+			elseif previousMana=='belowThreshold' and not mana then
+				CPAPI.JournalCheckpoint('manaRecovery','selected','mana warning ended',stateNames[nextPattern],source)
+			end
+			CPAPI.JournalCheckpoint('manaLED',mana==nil and 'unverified' or mana and (nextPattern==purple and 'selected' or 'priority') or 'inactive',
+				readable,stateNames[nextPattern],why)
+		end
 		previousMana,previousManaPattern=readable,decision
 		if CPAPI.JournalAdventure then CPAPI.JournalAdventure('manaWarning',readable,decision) end
 	end
@@ -237,6 +268,15 @@ refreshLight = function()
 	elseif pattern[4] >= 4 then period = .22 end
 	scheduleLight(period)
 	paint(start,true)
+end
+
+function CPAPI.ManaPulseChanged()
+	local ready=pattern and not loading and connected()
+	if CPAPI.ManaPulseActive and CPAPI.JournalCheckpoint then
+		CPAPI.JournalCheckpoint('manaDispatch',ready and 'dispatched' or 'inactive','lighting receiver',
+			loading and 'loading' or not connected() and 'no output' or pattern and 'ready' or 'lighting inactive',CPAPI.ManaPulseSource)
+	end
+	if ready then refreshLight() end
 end
 
 local lightEvents = {'PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED',
@@ -279,6 +319,9 @@ local function startLight(routeRefresh)
 		return paintLoading()
 	end
 	if not connected() then lightFrame:RegisterEvent('PLAYER_ENTERING_WORLD'); return end
+	if CPAPI.IsEventValid and CPAPI.IsEventValid('ADDON_RESTRICTION_STATE_CHANGED') then
+		lightFrame:RegisterEvent('ADDON_RESTRICTION_STATE_CHANGED')
+	end
 	for _, event in ipairs(lightEvents) do
 		if not CPAPI.IsCamelotVersion or CPAPI.IsEventValid(event) then lightFrame:RegisterEvent(event) end
 	end

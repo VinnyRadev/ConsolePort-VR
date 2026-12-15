@@ -291,3 +291,69 @@ end
 function Pager:OnActionPageChanged(newstate)
 	db:TriggerEvent('OnActionPageChanged', newstate)
 end
+-- Vehicle-only chords must choose from the current page at the input edge.
+-- Slot occupancy can change while the trigger is held, including in combat.
+local vehicleAimButtons = {}
+local aimSlotPreClick = [[
+	local page
+	if HasVehicleActionBar() or SecureCmdOptionParse('[vehicleui] 1') then page = GetVehicleBarIndex()
+	elseif HasOverrideActionBar() or SecureCmdOptionParse('[@vehicle,exists,overridebar] 1') then page = GetOverrideBarIndex() end
+	local action = page and page > 0 and ((page - 1) * 12 + self:GetAttribute('vehicleSlot'))
+	if down then
+		local occupied = action and HasAction(action)
+		self:SetAttribute('action', occupied and action or nil)
+		self:SetAttribute('type', occupied and 'action' or nil)
+		self:SetAttribute('aimEmpty', action and not occupied)
+	elseif self:GetAttribute('action') ~= action then
+		self:SetAttribute('type', nil)
+	end
+]]
+local function vehicleAimPostClick(self, _, down)
+	if down and self:GetAttribute('aimEmpty') then
+		-- Exactly the operation used by Blizzard's native aim-step binding.
+		self.aimStep(0.1)
+		CPAPI.JournalEvent('vehicle', 'aim step requested', self:GetAttribute('vehicleSlot'))
+	end
+end
+
+local function configureVehicleAim()
+	if not (VehicleAimIncrement and VehicleAimDecrement) then return end
+	local modifier = db.Gamepad:GetActiveModifier('PADLTRIGGER')
+	for slot = 11, 12 do
+		local button = vehicleAimButtons[slot]
+		if not button then
+			button = CreateFrame('Button', 'ConsolePortVehicleAimSlot'..slot, UIParent, 'SecureActionButtonTemplate,SecureHandlerStateTemplate')
+			vehicleAimButtons[slot] = button
+			button.aimStep = slot == 11 and VehicleAimIncrement or VehicleAimDecrement
+			button:EnableMouse(false)
+			button:RegisterForClicks('AnyDown', 'AnyUp')
+			button:SetAttribute('vehicleSlot', slot)
+			button:SetFrameRef('layers', db.Layers)
+			button:WrapScript(button, 'PreClick', aimSlotPreClick)
+			button:SetScript('PostClick', vehicleAimPostClick)
+			button:SetAttribute('RefreshAimChord', [[
+				local layers = self:GetFrameRef('layers')
+				local previous = self:GetAttribute('claimed')
+				local key = self:GetAttribute('state-vehicleaim') == 'active' and self:GetAttribute('chord')
+				if previous ~= key then
+					if previous then
+						layers:RunAttribute('Release', self:GetName(), previous)
+						self:SetAttribute('type', nil)
+						self:SetAttribute('aimEmpty', nil)
+					end
+					if key then layers:RunAttribute('Claim', self:GetName(), 'OVERRIDE', key, 'click', self:GetName(), 'LeftButton') end
+					self:SetAttribute('claimed', key or nil)
+				end
+			]])
+			button:SetAttribute('_onstate-vehicleaim', [[self:RunAttribute('RefreshAimChord')]])
+			RegisterStateDriver(button,'vehicleaim','[vehicleui][@vehicle,exists,overridebar] active; inactive')
+		end
+		local key = modifier and modifier:upper()..(slot == 11 and '-PAD3' or '-PAD4')
+		if button:GetAttribute('chord') ~= key then
+			button:SetAttribute('chord', key)
+			button:Execute([[self:RunAttribute('RefreshAimChord')]])
+		end
+	end
+end
+db:RegisterSafeCallback('OnDataLoaded', configureVehicleAim)
+db:RegisterSafeCallback('OnNewBindings', configureVehicleAim)

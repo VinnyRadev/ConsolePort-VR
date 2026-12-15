@@ -171,9 +171,18 @@ if canMapDualSense then
 
 	end
 	function CPAPI.EnableDualSenseMicBinding(key)
-		if CPAPI.GetDualSenseMicBinding() == key then return true end
-		if CPAPI.GetDualSenseMicBinding(true) ~= key then return false end
+		if CPAPI.GetDualSenseMicBinding() == key then
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('micMapping','observed',key,key,'already assigned') end
+			return true
+		end
+		if CPAPI.GetDualSenseMicBinding(true) ~= key then
+			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('micMapping','unverified',key,nil,'unavailable') end
+			return false
+		end
+		if CPAPI.JournalStage then CPAPI.JournalStage('micMapping','requested',key) end
 		SlashCmdList.CPDUALSENSEMIC('map')
-		return CPAPI.GetDualSenseMicBinding() == key
+		local actual=CPAPI.GetDualSenseMicBinding()
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('micMapping',actual==key and 'observed' or 'unverified',key,actual,'configuration readback') end
+		return actual == key
 	end
 end

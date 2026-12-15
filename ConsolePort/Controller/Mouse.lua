@@ -288,7 +288,21 @@ end
 -- click CVar for the assigned chord, without invoking a button script.
 if CPAPI.IsCamelotVersion then
 	local watched = setmetatable({}, {__mode='k'})
-	local current, previous, applied, claimed
+	local current, previous, applied, claimed, refresh, alertPointer
+	local alertNames = {}
+	-- ContainedAlertFrame uses a named, native OnClick, independent of the
+	-- objective tracker. Share the direct binding path used for named UI buttons.
+	local function bindAlert(prefix)
+		local keys=db.Gamepad.Mouse.HUDKeys
+		local left
+		for chord,side in pairs(keys or {}) do
+			if side=='LeftClick' and chord:match('^(.-)PAD')==prefix then
+				left=left or {}
+				left[chord]=side
+			end
+		end
+		return left
+	end
 	local monitor = CreateFrame('Frame')
 	local contextKeys, contextPrefix, contextRows
 	local original, written = {}, {}
@@ -309,6 +323,7 @@ if CPAPI.IsCamelotVersion then
 		db.Layers:SetTrackerClickModifiers(nil)
 	end
 	function Mouse:RefreshContextMouse()
+		if current and alertNames[current] and alertPointer~=IsGamePadCursorControlEnabled() then refresh() end
 		if current or InCombatLockdown() then return clearContext() end
 		local gamepadPointer=IsGamePadCursorControlEnabled()
 		if not gamepadPointer and not (IsUsingMouse() and not IsMouselooking()) then return clearContext() end
@@ -318,7 +333,14 @@ if CPAPI.IsCamelotVersion then
 		local target
 		for _,hit in ipairs(GetMouseFoci()) do
 			if hit:IsForbidden() or hit==UIParent or hit==WorldFrame then break end
-			if hit:IsVisible() and hit:IsMouseClickEnabled() then
+			local eligible=CPAPI.MouseFocusClickable(hit)
+			if eligible==nil then
+				if not self.restrictedContextFocus and CPAPI.JournalAdventure then CPAPI.JournalAdventure('pointerFocus','restricted') end
+				self.restrictedContextFocus=true
+				break
+			end
+			self.restrictedContextFocus=nil
+			if eligible then
 				target=self:IsContextualMouseTarget(hit)
 				if not gamepadPointer and target~='tracking' then target=nil end
 				self.trackingPointer=target=='tracking' and hit or nil
@@ -394,16 +416,18 @@ if CPAPI.IsCamelotVersion then
 	end
 	local function release()
 		if claimed then db.Layers:SetPointerClickKeys(nil); claimed = nil end
-		if applied and GetCVar('GamePadCursorLeftClick') == applied then setLeft(previous) end
+		Mouse.alertKeys=nil
+		if applied and previous~=applied and GetCVar('GamePadCursorLeftClick') == applied then setLeft(previous) end
 		previous, applied = nil, nil
 	end
 	local function leave(frame)
 		if frame and frame ~= current then return end
-		current = nil
+		current,alertPointer = nil,nil
 		monitor:UnregisterAllEvents()
 		release()
 	end
-	local function refresh()
+	refresh=function()
+		if current and alertNames[current] then alertPointer=IsGamePadCursorControlEnabled() end
 		if not current or InCombatLockdown() or not current:IsVisible()
 			or not (IsGamePadCursorControlEnabled() or (IsUsingMouse() and not IsMouselooking()))
 			or not watched[current]() then return release() end
@@ -412,6 +436,19 @@ if CPAPI.IsCamelotVersion then
 			if hit:IsMouseClickEnabled() then
 				if hit ~= current then return release() end
 				local prefix = CPAPI.CreateKeyChord('PAD1'):match('^(.-)PAD1$')
+				local name=alertNames[current]
+				if name then
+					release()
+					if not alertPointer or _G[name]~=current then return end
+					local left=bindAlert(prefix)
+					if not left then return end
+					previous=GetCVar('GamePadCursorLeftClick')
+					applied,claimed='none',name
+					Mouse.alertKeys=left
+					db.Layers:SetPointerClickKeys(left,prefix,'queue:'..name)
+					if previous~=applied then setLeft(applied) end
+					return
+				end
 				local context = C_KeyBindings.GetBindingContextForAction('CAMERAORSELECTORMOVE')
 				for _, key in ipairs({GetBindingKey('CAMERAORSELECTORMOVE', false, context)}) do
 					local mod, button = key:match('^(.-)(PAD[A-Z0-9]+)$')
@@ -450,6 +487,51 @@ if CPAPI.IsCamelotVersion then
 		button:HookScript('OnHide', leave)
 	end
 	local function always() return true end
+	EventUtil.ContinueOnAddOnLoaded('Blizzard_SocialToast',function()
+		for _,name in ipairs({'ShardTransferImminentFrame','ShardTransferImminentMinimizeButton'}) do
+			local button=_G[name]
+			if button and not button:IsForbidden() and button.GetName and button:GetName()==name
+				and button.HasScript and button:HasScript('OnClick') and button:GetScript('OnClick') then
+				alertNames[button]=name
+				watch(button,always)
+				button:HookScript('OnClick',function(widget)
+					if CPAPI.JournalCheckpoint then
+						CPAPI.JournalCheckpoint('alertClick','native handler returned',alertNames[widget])
+					end
+				end)
+			end
+		end
+	end)
+	local function alertPrompt()
+		return StaticPopup_FindVisible and (StaticPopup_FindVisible('SHARD_TRANSFER_IMMINENT_EVENT')
+			or StaticPopup_FindVisible('SHARD_TRANSFER_IMMEDIATE'))
+	end
+	function Mouse:ObserveAlertPress(key)
+		if not self.alertKeys or not self.alertKeys[key] then return end
+		local main=ShardTransferImminentFrame
+		if CPAPI.JournalCheckpoint and main then
+			local popup=current==main
+			local before=main:IsShown()
+			self.alertPress={key=key:match('(PAD[%u%d]+)$'),main=main,popup=popup,before=before,alreadyOpen=popup and not not alertPrompt()}
+			CPAPI.JournalCheckpoint('alertResult','input observed',claimed,key)
+		end
+		return true
+	end
+	Mouse:HookScript('OnGamePadButtonUp',function(self,button)
+		local press=self.alertPress
+		if not press or press.key~=button then return end
+		self.alertPress=nil
+		RunNextFrame(function()
+			local observed
+			if press.popup then
+				observed=not press.alreadyOpen and alertPrompt()
+			else
+				observed=press.main:IsShown()~=press.before
+			end
+			CPAPI.JournalCheckpoint('alertResult',press.alreadyOpen and 'unverified' or observed and 'observed' or 'incomplete',
+				press.popup and 'confirmation visible' or 'visibility toggled',not not observed)
+		end)
+	end)
     -- Forever keeps native navigation ownership. Track its pooled objective
     -- controls at layout time so the click chord is armed before the press.
     EventUtil.ContinueOnAddOnLoaded('Blizzard_ObjectiveTracker',function()
@@ -480,7 +562,7 @@ if CPAPI.IsCamelotVersion then
 			if dialog then watch(dialog:GetButton1(), function() return dialog.which == which end) end
 		end)
 	end)
-	db:RegisterCallback('OnControllerDisconnected', function() leave() end)
+	db:RegisterCallback('OnControllerDisconnected', function() Mouse.alertPress=nil;leave() end)
 end
 
 -- Direct function calls from events
@@ -743,6 +825,7 @@ function Mouse:OnGamePadButtonDown(button)
 	if CPAPI.HUDControllerActivity then CPAPI.HUDControllerActivity() end
 	CPAPI.JournalInput(button,nil,false)
 	self.lastControllerDown=GetTime()
+	if self.alertKeys and self:ObserveAlertPress(CreateKeyChord(button)) then return self end
     local gamepad=db.Gamepad
     local assigned=gamepad and gamepad.Mouse and gamepad.Mouse.PointerKeys
     local pointerClick=assigned and gamepad:IsMousePointerActive() and assigned[CreateKeyChord(button)]
