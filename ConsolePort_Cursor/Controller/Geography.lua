@@ -462,3 +462,17 @@ local portalMaps={
 env.PortalSites=setmetatable({}, {__index=function(t,id)
  local build=portalMaps[id]; if build then local rows=build();rawset(t,id,rows);return rows end
 end})
+
+-- The overlay and route planner must agree on every unlock and exclusion.
+local function researched(row)
+		if row[19] and not (C_Covenants and C_Covenants.GetActiveCovenantID and C_Covenants.GetActiveCovenantID()==row[19]) then return false end
+		if not row[18] then return true end
+		local info=C_Garrison and C_Garrison.GetTalentInfo and C_Garrison.GetTalentInfo(row[18])
+		return info and info.researched
+	end
+	function env.EligiblePortal(row,faction,level,class,done)
+ return researched(row) and (not row[5] or row[5]==faction) and (not row[6] or level>=row[6]) and
+				(not row[7] or done(row[7]) or (row[15] and C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(row[15])) or (row[10] and C_QuestLog.IsQuestFlaggedCompletedOnAccount and C_QuestLog.IsQuestFlaggedCompletedOnAccount(row[7]))) and (not row[8] or not done(row[8])) and (not row[9] or row[9]==class) and
+				(not row[11] or (C_Map.GetMapArtID and C_Map.GetMapArtID(row[11])==row[12])) and
+				(not row[13] or (PlayerHasToy and PlayerHasToy(row[13])) or (row[14] and C_Item and C_Item.GetItemCount and C_Item.GetItemCount(row[14])>0))
+end

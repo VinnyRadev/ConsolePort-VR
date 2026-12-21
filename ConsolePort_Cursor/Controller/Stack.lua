@@ -77,6 +77,7 @@ do local tracked, visible, buffer, hooks, watchers, obstructors = {}, {}, {}, {}
 			and not IsAnchoringRestricted(widget)
 			and CPAPI.Scrub(IsVisible(widget))
 			and CPAPI.Scrub((GetPoint(widget)))
+			and not (env.IsDeferredOffer and env.IsDeferredOffer(widget))
 			and not isNativelyNavigated(widget)
 		) or nil;
 	end

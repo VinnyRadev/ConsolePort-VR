@@ -16,8 +16,7 @@ local function instance()
  kind=public(kind)
  if kind=='party' or kind=='raid' then return public(id),public(difficulty) end
 end
--- Current-visit evidence cannot follow the player into a different copy.
-local visit,mode,kills
+local progress=CPAPI.EncounterProgress
 local function records(count,fn,index)
  local results={}
  for i=1,count do
@@ -34,17 +33,9 @@ local function records(count,fn,index)
 end
 local function lock(id)
  local now,difficulty=instance()
- if now==id then
-  -- This list is available only in some instance contexts.
-  if GetInstanceLockTimeRemaining and GetInstanceLockTimeRemainingEncounter then
-   local ok,timeLeft,_,total=pcall(GetInstanceLockTimeRemaining)
-   if ok and numeric(public(timeLeft)) and numeric(public(total)) and total<=128 then
-    return records(total,GetInstanceLockTimeRemainingEncounter),nil,difficulty
-   end
-  end
-  -- A character's saved raid may be different from the active run.
-  return nil,nil,difficulty
- end
+ local visit,entries=progress.View(id)
+ if visit then return entries,nil,visit end
+ if now==id then return end
  if not (GetNumSavedInstances and GetSavedInstanceInfo) then return end
  local ok,n=pcall(GetNumSavedInstances)
  if not ok or not numeric(public(n)) or n>256 then return end
@@ -67,7 +58,10 @@ local function status(id,site,slot,states,diff,current)
  if #ids==0 then return end
  local byName=states and states[site[slot]]
  for _,eid in ipairs(ids) do
-  if current and current==mode and kills and visit==id and kills[eid] then return true end
+  if current then
+   local r=current.list[eid] or current.list[site[slot]]
+   if r and r.state=='defeated' then return true end
+  end
   if diff and C_RaidLocks and C_RaidLocks.IsEncounterComplete then
    local ok,dead=pcall(C_RaidLocks.IsEncounterComplete,id,eid,diff)
    if not ok then note('bossLock','incomplete',id,eid)
@@ -104,7 +98,7 @@ local function appearance(pin)
  local portrait=pin.site[4]>0 and pin.face:GetTexture() and pin.face:IsObjectLoaded()
  local file=dead and defeatedFile or normalFile
  local old=pin.cleared
- if old~=dead then
+ if old~=dead or pin.skull:GetTextureFileID()~=file then
   pin.skull:SetTexture(file)
   pin.cleared=dead
  end
@@ -123,7 +117,7 @@ local function appearance(pin)
  if dead and valid and pin.skull:IsObjectLoaded() then
   note('bossSkull','texture loaded',pin.instance,pin.page,pin.index)
  end
- return dead
+ return dead,valid
 end
 
 function env.CreateInteriorBosses()
@@ -134,7 +128,7 @@ function env.CreateInteriorBosses()
  local function refresh()
   if not active or used==0 or InCombatLockdown() then return end
   local states,diff,current=lock(active)
-  local known,dead=0,0
+  local known,dead,invalid=0,0,false
   for i=1,used do
    local pin=pins[i]
    local r=pin.site
@@ -143,32 +137,31 @@ function env.CreateInteriorBosses()
    if r[7] then pin.second=status(active,r,7,states,diff,current) end
    if pin.first~=nil then known=known+1 end
    if pin.second~=nil then known=known+1 end
-   if appearance(pin) then dead=dead+1 end
+   local defeated,valid=appearance(pin)
+   if not valid then invalid=true end
+   if defeated then dead=dead+1 end
+   if current then
+    for _,slot in ipairs(r[7] and {5,7} or {5}) do
+     for _,eid in ipairs(r[slot+1]) do
+      local v=current.list[eid]
+      if v and v.state=='defeated' and not (slot==5 and pin.first or slot==7 and pin.second) then
+       note('bossState','mismatch',active,eid,'defeat projection')
+      end
+     end
+    end
+   end
    if GameTooltip:IsOwned(pin) then tooltip(pin) end
+  end
+  if current and current.restored and dead>0 and not invalid then
+   note('bossRecovery','layers observed',active,page,dead)
+   current.restored=nil
   end
   note('bossEvidence',known>0 and 'lock or visit' or 'unknown',active,known,dead)
  end
- function api:Event(event,eid,_,difficulty,_,success)
-  if event=='PLAYER_LEAVING_WORLD' or event=='PLAYER_ENTERING_WORLD' then
-   visit,mode,kills=nil,nil,nil
-  elseif event=='ZONE_CHANGED_NEW_AREA' and visit then
-   local id,diff=instance()
-   if id~=visit or diff~=mode then visit,mode,kills=nil,nil,nil end
-  elseif event=='UPDATE_INSTANCE_INFO' then refresh()
-  elseif event=='BOSS_KILL' or event=='ENCOUNTER_END' then
-   if event=='ENCOUNTER_END' and public(success)~=1 then return end
-   local id,diff=instance()
-   eid=public(eid)
-   if not id or not env.InteriorPages[id] or not numeric(eid) or not numeric(diff) then
-    note('bossKill','unverified','instance and encounter');return
-   end
-   if event=='ENCOUNTER_END' and public(difficulty)~=diff then return end
-   if visit~=id or mode~=diff then visit,mode,kills=id,diff,{} end
-   if kills[eid] then return end
-   kills[eid]=true
-   note('bossKill','event observed',id,eid,diff)
-   refresh()
-  end
+ progress.RefreshMap=refresh
+ function api:Event(event,...)
+  local row=progress.Event(event,...)
+  if event=='UPDATE_INSTANCE_INFO' or row and row.state=='defeated' then refresh() end
  end
  function api:Clear()
   for i=1,used do

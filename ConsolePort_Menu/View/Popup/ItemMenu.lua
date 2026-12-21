@@ -232,7 +232,8 @@ function ItemMenu:SetCommands()
 	end
 	self:AddCommand(L'Pick up', 'Pickup')
 	self:AddCommand(INSPECT, 'Inspect')
-	self:AddCommand(DELETE, 'Delete')
+	if CPAPI.AdventureItem and self.target then self:AddCommand('Item Intelligence','AdventureDetails') end
+ self:AddCommand(DELETE, 'Delete')
 end
 
 function ItemMenu:AddContextCommands()
@@ -580,6 +581,12 @@ function ItemMenu:MapActionBar()
 	local target = self.target
 	self:Hide()
 	env.ShowActionPlacer('item', nil, target.id, target.bag, target.slot, function() return Available(target) end)
+end
+
+function ItemMenu:AdventureDetails()
+ local t=self.target
+ local slot=t and Available(t)
+ if slot and CPAPI.AdventureItem and CPAPI.AdventureItem(t.id,CPAPI.Scrub(slot.hyperlink),CPAPI.Scrub(slot.stackCount),t.bag,t.slot) then self:Hide() end
 end
 
 function ItemMenu:Inspect()

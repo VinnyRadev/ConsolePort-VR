@@ -545,3 +545,16 @@ if ConsolePortImmersiveScreenshot then
 		end;
 	}
 end
+
+if IsRetailVersion or CPAPI.IsCamelotVersion then
+	_{
+		menuKey = 'ahbrowser';
+		text = 'AH Browser';
+		img = ICON('INV_Hammer_17');
+		click = function()
+			if InCombatLockdown() then return end
+			if CPAPI.ToggleAHBrowser then return CPAPI.ToggleAHBrowser() end
+			print('AH Browser requires the ConsolePort World module.')
+		end;
+	}
+end

@@ -29,6 +29,25 @@ do
 	local oldNode, focusedPopup, forbiddenPopup
 	local focusRevision = 0
 
+	-- Only unsolicited offers are deferred. Keep the dialog visible and mouse accessible.
+	local offers = { PARTY_INVITE=true, GUILD_INVITE=true, DUEL_REQUESTED=true,
+		DUEL_TO_THE_DEATH_REQUESTED=true, CHAT_CHANNEL_INVITE=true, PET_BATTLE_PVP_DUEL_REQUESTED=true, TRADE_REQUEST=true,
+		CONFIRM_SUMMON=true, CONFIRM_SUMMON_SCENARIO=true, CONFIRM_SUMMON_STARTING_AREA=true }
+	local chosen, chosenKind
+	local function offerKind(popup)
+		if known[popup] and not popup:IsForbidden() then
+			local which=CPAPI.Scrub(popup.which)
+			return offers[which] and which
+		end
+	end
+	function env.IsDeferredOffer(popup)
+		local which=offerKind(popup)
+		return which and not (popup==chosen and which==chosenKind)
+	end
+	local function offerTrace(phase,which,result)
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('popupOffer',phase,which,result) end
+	end
+
 	local function PopupOwner(node)
 		while node and not node:IsForbidden() do
 			if known[node] then return node end
@@ -67,7 +86,7 @@ do
 	local function UpdatePopup()
 		local first
 		for _, popup in ipairs(order) do
-			if not popup:IsForbidden() and CPAPI.Scrub(popup:IsVisible()) then first = popup; break end
+			if not popup:IsForbidden() and CPAPI.Scrub(popup:IsVisible()) and not env.IsDeferredOffer(popup) then first = popup; break end
 		end
 		if not env.Cursor or InCombatLockdown() or not db('UIenablePopups') then
 			focusRevision = focusRevision + 1
@@ -92,10 +111,68 @@ do
 			local current = env.Cursor:GetCurrentNode()
 			if restore and (not current or PopupOwner(current)) and not restore:IsForbidden() and CPAPI.Scrub(restore:IsVisible()) then
 				env.Cursor:SetCurrentNodeIfActive(restore)
+				if previous and offerKind(previous) then
+					offerTrace(env.Cursor:GetCurrentNode()==restore and 'restored' or 'unverified',offerKind(previous),'parent')
+				end
 			end
 		end
 	end
 
+	-- The existing UI cursor toggle enters an outstanding offer without accepting it.
+	function env.FocusPendingOffer(cursor,requested)
+		if chosen or InCombatLockdown() or not db('UIenablePopups') or not IsGamePadFreelookEnabled()
+			or CPAPI.IsNativeNavigationActive() or db.Mouse and db.Mouse.desktopInput then return end
+		if focusedPopup and focusedPopup:IsVisible() then return end
+		for _,popup in ipairs(order) do
+			local which = offerKind(popup)
+			if which and (not requested or requested==popup) and CPAPI.Scrub(popup:IsVisible()) then
+				local button=popup.GetButton1 and popup:GetButton1() or popup.button1
+				if not button or button:IsForbidden() or not CPAPI.Scrub(button:IsVisible()) then return end
+				local current=cursor:GetCurrentNode()
+				if cursor:IsShown() and current and not current:IsForbidden() and not PopupOwner(current) then oldNode=current end
+				chosen,chosenKind = popup,which
+				offerTrace('requested',which,requested and 'review after layer request' or 'cursor toggle')
+				db.Stack:Flush(popup)
+				if not cursor:IsShown() then cursor:Enable() end
+				if cursor:IsShown() then
+					focusedPopup=popup
+					cursor:SetCurrentNodeIfActive(button)
+				end
+				if PopupOwner(cursor:GetCurrentNode())==popup then
+					offerTrace('observed',which,'focus only')
+				else
+					chosen,chosenKind,focusedPopup,oldNode=nil,nil,nil,nil
+					db.Stack:Flush(popup)
+					offerTrace('incomplete',which,'focus unavailable')
+				end
+				return true
+			end
+		end
+	end
+
+	local function offerShow(popup)
+		if env.IsDeferredOffer(popup) then
+			offerTrace('pending',offerKind(popup),'cursor toggle')
+  local layer=CPAPI.IsCamelotVersion and CPAPI.LayerSwap
+  if layer and layer.OfferPending and offerKind(popup)=='PARTY_INVITE' and layer.OfferPending() then
+   local owner=CPAPI.Scrub(popup.data)
+   RunNextFrame(function()
+    if env.Cursor and not popup:IsForbidden() and offerKind(popup)=='PARTY_INVITE' and CPAPI.Scrub(popup.data)==owner then
+     env.FocusPendingOffer(env.Cursor,popup)
+    end
+   end)
+  end
+			return
+		end
+		UpdatePopup()
+	end
+	local function offerHide(popup)
+		if chosen==popup then
+			offerTrace('closed',chosenKind,'response unverified')
+			chosen,chosenKind=nil,nil
+		end
+		UpdatePopup()
+	end
 	db:RegisterCallback('OnCursorShow', function()
 		if forbiddenPopup then AfterForbiddenTransition(forbiddenPopup) end
 	end)
@@ -104,8 +181,8 @@ do
 		local popup = _G[name]
 		if popup and not known[popup] then
 			order[#order+1], known[popup] = popup, true
-			popup:HookScript('OnShow', UpdatePopup)
-			popup:HookScript('OnHide', UpdatePopup)
+			popup:HookScript('OnShow', offerShow)
+			popup:HookScript('OnHide', offerHide)
 		end
 	end
 end

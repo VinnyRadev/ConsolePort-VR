@@ -84,6 +84,7 @@ local instances={
 }
 local api={}
 env.MapLevels=api
+api.zones=zones
 local map,level
 local area,room={},{}
 local function note(...)
@@ -139,6 +140,7 @@ local function hide(slot)
  local line=slot.line
  if line and slot.anchor then
   line:SetText('')
+  if slot.list then slot.list:Hide() end
   local restricted=slot==area and locked()
   if not restricted then
    line:Hide()
@@ -148,17 +150,118 @@ local function hide(slot)
   note('levelCleanup',restricted and 'unverified' or line:IsShown() and 'mismatch' or 'observed',false,line:IsShown(),slot==area and 'zone' or 'page')
  end
 end
-local function paint(slot,owner,anchor,id,n,r)
- local key=slot==area and 'zoneLevel' or 'floorLevel'
- if not (r and r.text and anchor) then
+local label,canvas,lastName,lastDescription,lastMap,hoverID
+local function geometry(slot)
+ local line=slot.line
+ if not canvas or not line or not slot.anchor then return end
+ local last=slot.list and slot.list:IsShown() and slot.list or line
+ local status='unverified'
+ if line.GetTop and last.GetBottom and canvas.GetTop and canvas.GetBottom then
+  local t,b,top,bottom=line:GetTop(),last:GetBottom(),canvas:GetTop(),canvas:GetBottom()
+  if t and b and top and bottom then
+   status=t*line:GetEffectiveScale()<=top*canvas:GetEffectiveScale()+1 and
+    b*last:GetEffectiveScale()>=bottom*canvas:GetEffectiveScale()-1 and
+    not (last.IsTruncated and last:IsTruncated()) and 'observed' or 'mismatch'
+  end
+ end
+ note('levelBounds',status,slot.id,slot.n,slot==room and 'interior controls' or hoverID and 'native highlight' or 'canvas inset')
+end
+local function listing(owner,id,anchor,scale)
+ local sites=env.InstanceSites and env.InstanceSites[id]
+ local list=area.list
+ if not sites then
+  if list then list:Hide() end
+  return
+ end
+ local seen,rows,duplicates={},{},0
+ local function append(site,page)
+  local key=site[5]
+  local r=pageRow(key,page)
+  if not r or not r.text then note('levelLookup','incomplete',id,key,'entrance');return end
+  -- Same level row for every entrance/floor of a wing. Different wings
+  -- retain separate rows even if they have identical level ranges.
+  if seen[r] then duplicates=duplicates+1;return end
+  seen[r]=true
+  local name=site[3]
+  if key==229 then name=r[4]..' '..env.InteriorPages[key].name end
+  local tint=color(r)
+  if not tint then return end
+  local code=string.format('|cff%02x%02x%02x',math.floor(tint.r*255+.5),math.floor(tint.g*255+.5),math.floor(tint.b*255+.5))
+  rows[#rows+1]={'|A:'..(site[4] and 'Raid' or 'Dungeon')..':16:16|a '..name,code..r.text..'|r'}
+ end
+ for _,site in ipairs(sites) do
+  append(site,site[6])
+  if site[5]==229 then append(site,7) end
+ end
+ if #rows>0 then
+  if not list then
+   list=CreateFrame('Frame',nil,owner,'BackdropTemplate')
+   list:SetScale(1/scale)
+   list:EnableMouse(false)
+   list:SetAttribute('nodeignore',true)
+   list:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',
+    edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
+   list:SetBackdropColor(.025,.022,.018,.85)
+   list:SetBackdropBorderColor(.65,.58,.42,.8)
+   list.cells={}
+   area.list=list
+  end
+  list:ClearAllPoints()
+  if anchor==canvas then list:SetPoint('TOP',canvas,'TOP',0,-26) else list:SetPoint('TOP',anchor,'BOTTOM',0,-4) end
+  local left,right=0,0
+  for i,r in ipairs(rows) do
+   local c=list.cells[i]
+   if not c then
+    c={}
+    for j=1,2 do
+     c[j]=list:CreateFontString(nil,'OVERLAY','GameFontHighlight')
+     c[j]:SetJustifyH(j==1 and 'LEFT' or 'RIGHT')
+     c[j]:SetJustifyV('TOP')
+    end
+    list.cells[i]=c
+   end
+   for j=1,2 do
+    c[j]:SetWidth(0);c[j]:SetText(r[j]);c[j]:Show()
+   end
+   left=math.max(left,math.ceil(c[1]:GetStringWidth())+2)
+   right=math.max(right,math.ceil(c[2]:GetStringWidth())+2)
+  end
+  for i=#rows+1,#list.cells do
+   for _,cell in ipairs(list.cells[i]) do cell:Hide();cell:SetText('') end
+  end
+  left=math.max(1,math.min(left,canvas:GetWidth()-40-right-38))
+  local y,good=10,true
+  for i,r in ipairs(rows) do
+   local a,b=unpack(list.cells[i])
+   a:SetWidth(left);b:SetWidth(right)
+   a:ClearAllPoints();b:ClearAllPoints()
+   a:SetPoint('TOPLEFT',list,'TOPLEFT',12,-y)
+   b:SetPoint('TOPRIGHT',list,'TOPRIGHT',-12,-y-1)
+   y=y+math.ceil(math.max(16,a:GetStringHeight(),b:GetStringHeight()+1))+5
+   good=good and a:GetText()==r[1] and b:GetText()==r[2] and a:IsShown() and b:IsShown()
+    and not a:IsTruncated() and not b:IsTruncated()
+  end
+  list:SetSize(left+right+38,y+5)
+  list:Show()
+  good=good and list:IsShown() and select(2,list:GetPoint(1))==anchor and not list:IsMouseEnabled()
+  note('levelPanel',good and 'observed' or 'mismatch',id,#rows,'two columns / '..list:GetWidth()..' x '..list:GetHeight())
+  note('levelSites',good and 'observed' or 'mismatch',id,#rows,'noninteractive / repeated entrances '..duplicates)
+ elseif list then list:Hide() end
+end
+local function paint(slot,owner,anchor,id,n,r,edge)
+ local zone=slot==area
+ local key=zone and 'zoneLevel' or 'floorLevel'
+ local panel=zone and hoverID==id and env.GeographicMaps[map:GetMapID()]==2
+ if not (anchor and r and r.text) then
   hide(slot)
   note(key,'incomplete',id,n,r and r.text and 'header unavailable' or 'missing or invalid level')
   return
  end
  local line=slot.line
+ local scale=owner==label and label:GetScale() or 1
  if not line then
   line=owner:CreateFontString(nil,'OVERLAY','SubZoneTextFont')
-  line:SetScale(.695)
+  line:SetScale(.695/scale)
   line:SetJustifyH('CENTER')
   slot.line=line
  end
@@ -166,17 +269,22 @@ local function paint(slot,owner,anchor,id,n,r)
  if not c then hide(slot);note(key,'unverified',id,n,'player level or palette unavailable');return end
  local old=line:GetText()
  local readable=not (issecretvalue and issecretvalue(old))
- if slot.anchor==anchor and slot.id==id and slot.n==n and slot.r==r and c==slot.tint and line:IsShown()
-  and readable and old==r.text and matches(line,c)~=false and select(2,line:GetPoint(1))==anchor then return end
- if slot.anchor and readable and (old~=slot.r.text or not line:IsShown() or matches(line,slot.tint)==false or select(2,line:GetPoint(1))~=slot.anchor) then
-  note(key,'mismatch',slot.id,slot.n,'stale header or anchor')
- end
- note(key,'requested',id,n,r.text)
- if slot.anchor~=anchor or select(2,line:GetPoint(1))~=anchor then
-  line:ClearAllPoints()
-  line:SetPoint('TOP',anchor,'BOTTOM',0,-10)
- end
+ local rel=edge and 'TOP' or 'BOTTOM'
+ local y=edge and -26 or -10
+ local point,ref,to,_,offset
+ if slot.anchor then point,ref,to,_,offset=line:GetPoint(1) end
+ local clean=not slot.anchor or (slot.r and readable and old==slot.r.text and line:IsShown() and matches(line,slot.tint)~=false
+  or not slot.r and not line:IsShown()) and ref==slot.anchor and offset and math.abs(offset-slot.offset)<.05 and point=='TOP' and to==slot.rel
+ if clean and slot.anchor==anchor and slot.id==id and slot.n==n and slot.r==r and c==slot.tint and slot.level==level
+  and slot.rel==rel and slot.panel==panel and not slot.dirty then return end
+ if not clean then note(key,'mismatch',slot.id,slot.n,'stale header or anchor') end
  slot.anchor,slot.r,slot.id,slot.n,slot.tint=anchor,r,id,n,c
+ slot.rel,slot.offset,slot.level,slot.dirty=rel,y,level,nil
+ line:ClearAllPoints()
+ line:SetPoint('TOP',anchor,rel,0,y)
+ slot.panel=panel
+ if zone and not panel and slot.list then slot.list:Hide() end
+ note(key,'requested',id,n,r.text)
  line:SetTextColor(c.r,c.g,c.b)
  line:SetText(r.text)
  line:Show()
@@ -186,22 +294,80 @@ local function paint(slot,owner,anchor,id,n,r)
  local bad=not line:IsShown() or select(2,line:GetPoint(1))~=anchor or tint==false or not unknown and text~=r.text
  note(key,bad and 'mismatch' or (unknown or tint==nil or not line:IsVisible()) and 'unverified' or 'observed',
   id,n,r.text..' / player '..level)
+ if panel then listing(owner,id,line,scale) end
+ geometry(slot)
 end
 
-function api:Geography()
- if not map or not map:IsVisible() or env.InteriorFocus or self.leaving or locked() then hide(area);return end
+-- Observe the native provider's final text assignment. It already resolves
+-- mouse/gamepad cursor ownership and label priority. No second update loop.
+local function changed(_,description)
+ local name=label.Name:GetText()
+ if issecretvalue and (issecretvalue(name) or issecretvalue(description)) then name,description=nil,nil end
+ if lastName==name and lastDescription==description and lastMap==map:GetMapID() then return end
+ lastName,lastDescription=name,description
  local id=map:GetMapID()
- local r=zones[id]
- if not r then hide(area);return end
- local bar=map.NavBar
- local last=bar and bar.navList and bar.navList[#bar.navList]
- if not last or last.id~=id or not last:IsShown() then
+ lastMap,hoverID=id,nil
+ if env.GeographicMaps[id]==2 and name and name~='' and map:IsCanvasMouseFocus() then
+  local pad=InputUtil.IsGamepadUIEnabled() and (map:HasGamepadCursorInput() or not map:IsCanvasMouseFocusOrPinFocus())
+  local x,y
+  if pad then x,y=map:GetNormalizedGamepadCursorPosition() else x,y=map:GetNormalizedCursorPosition() end
+  local info=x and y and C_Map.GetMapInfoAtPosition(id,x,y)
+  if info and info.mapID~=id and info.name and (name==info.name or name:sub(1,#info.name+2)==info.name..'|c') then
+   hoverID=info.mapID
+   note('levelHighlight','observed',id,hoverID,pad and 'gamepad' or 'mouse')
+  end
+ end
+ api:Geography()
+end
+local function bindLabel()
+ for provider in pairs(map.dataProviders or {}) do
+  local f=provider.Label
+  if f and f.Name and f.Description and f.EvaluateLabels and f.dataProvider==provider then
+   label=f
+   hooksecurefunc(label.Description,'SetText',changed)
+   break
+  end
+ end
+end
+-- Capital roots are the six verified Forever UiMap records. Subzones
+-- may share the city map or supply their own parent chain.
+local function capital(id)
+ for i=1,8 do
+  if not id or id==0 or env.GeographicMaps[id]==2 then return false end
+  if id>=1453 and id<=1458 then return true end
+  local info=C_Map.GetMapInfo and C_Map.GetMapInfo(id)
+  local parent=info and info.parentMapID
+  if not parent or parent==id then return false end
+  id=parent
+ end
+ return false
+end
+function api:Geography()
+ if not map or not map:IsVisible() or env.InteriorFocus or self.leaving or locked() then
+  lastMap,hoverID,lastName,lastDescription=nil,nil,nil,nil;hide(area);return
+ end
+ local id=map:GetMapID()
+ if lastMap~=id then lastMap,hoverID,lastName,lastDescription=nil,nil,nil,nil end
+ if not label then bindLabel() end
+ local zone=hoverID or id
+ local r=zones[zone]
+ if not r or capital(zone) then
+  local prior=area.id
   hide(area)
-  -- Refresh can run before the breadcrumb is rebuilt. Its own post-hook
-  -- verifies the final button identity after the native refresh.
+  if prior or env.InstanceSites and env.InstanceSites[zone] then
+   local stale=area.list and area.list:IsShown() or area.line and area.line:IsShown()
+   note('levelPanel',stale and 'mismatch' or 'observed',zone,0,'name only')
+  end
   return
  end
- paint(area,bar,last.text or last,id,0,r)
+ if not hoverID then
+  local bar=map.NavBar
+  local last=bar and bar.navList and bar.navList[#bar.navList]
+  if not last or last.id~=id or not last:IsShown() then hide(area);return end
+ end
+ local anchor=label and lastName and lastName~='' and
+  (lastDescription and lastDescription~='' and label.Description or label.Name) or canvas
+ paint(area,label or canvas,anchor,zone,0,r,anchor==canvas)
 end
 function api:Interior(owner,anchor,id,n)
  if not owner then hide(room);self:Geography();return end
@@ -217,6 +383,14 @@ end
 function api:Bind(m)
  if map then note('levelCatalogue','mismatch',1,2,'duplicate binding');return end
  map=m
+ canvas=m:GetCanvasContainer()
+ bindLabel()
+ if canvas.HookScript then
+  canvas:HookScript('OnSizeChanged',function()
+   if area.anchor then area.dirty=true;api:Geography() end
+   if room.anchor then geometry(room) end
+  end)
+ end
  local g,pages=0,0
  for id,kind in pairs(env.GeographicMaps) do
   if kind==3 and (id<1453 or id>1458) then
@@ -235,7 +409,7 @@ function api:Bind(m)
   hooksecurefunc(bar,'Refresh',function()
    self:Geography()
    local id=map:GetMapID()
-   if map:IsVisible() and zones[id] and not self.leaving and not env.InteriorFocus and not area.anchor and not locked() then
+   if map:IsVisible() and zones[id] and not self.leaving and not env.InteriorFocus and not area.anchor and not locked() and not capital(id) then
     local last=bar.navList and bar.navList[#bar.navList]
     note('zoneLevel','incomplete',id,last and last.id,'native title unavailable')
    end

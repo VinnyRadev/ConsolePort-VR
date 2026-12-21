@@ -82,7 +82,7 @@ end)
 local current, signature
 local contexts={GenericTraitFrame=true,ExpansionLandingPage=true,EquipmentFlyoutFrame=true,ItemUpgradeFrame=true,}
 for name in ([[CharacterFrame ContainerFrameCombinedBags BankFrame QuestFrame GossipFrame
- ConsolePortAdventurePanel CollectionsJournal ProfessionsFrame AuctionHouseFrame EncounterJournal
+ ConsolePortAHBrowser ConsolePortAdventurePanel CollectionsJournal ProfessionsFrame AuctionHouseFrame EncounterJournal
  PVEFrame WorldMapFrame]]) :gmatch('%S+') do contexts[name]=true end
 local function context(node)
  while node and node~=UIParent and not node:IsForbidden() do
@@ -152,16 +152,25 @@ function cursor:UpdateContextGuidance(node)
   or db.Hooks.collectionHints or (ConsolePortUtilityToggle and ConsolePortUtilityToggle.smartHintSet and db.UIHandle:IsHintFocus(ConsolePortUtilityToggle)) or db.UIHandle.HintBar.presentationRequested then return clear() end
  watchAvailability(node)
  watchAvailability(self.cancelTarget)
- if not enabled(node) then return clear() end
- local key=node:IsObjectType('Button') and node:GetScript('OnClick') and selectKey(node)
+ local travel=self.PanelTravelHint and self:PanelTravelHint(node,glyph)
+ if not enabled(node) and not travel then return clear() end
+ local mapAction
+ if self.MapActivation then mapAction=self:MapActivation(node,'LeftButton') end
+ local key=mapAction~=false and (mapAction or node:IsObjectType('Button') and node:GetScript('OnClick')) and selectKey(node)
  local action=node:IsObjectType('CheckButton') and (TOGGLE or 'Toggle') or (SELECT or 'Select')
  local native=key and node.GetText and CPAPI.Scrub(node:GetText())
- local adventure=node.cpAdventureAction and context(node)=='ConsolePortAdventurePanel' and node.cpAdventureAction
+ local adventure=node.cpAdventureAction and (context(node)=='ConsolePortAdventurePanel' or context(node)=='ConsolePortAHBrowser') and node.cpAdventureAction
  local selectHint=glyph(key,adventure or labels[native] or action)
  local close=self.cancelTarget
  local closeKey=enabled(close) and self.cancelKey and CPAPI.CreateKeyChord(self.cancelKey)
  local closeHint=closeKey and closeKey~=key and owned(closeKey,close) and glyph(closeKey,CLOSE)
  local text=selectHint and closeHint and selectHint..'    '..closeHint or selectHint or closeHint
+ if node.ahRow and node.OnSpecialClick and context(node)=='ConsolePortAHBrowser' then
+		local special=db('Settings/UICursorSpecial')
+		local history=special and glyph(CPAPI.CreateKeyChord(special),'Price History')
+		if history then text=text and text..'    '..history or history end
+	end
+	if travel then text=text and text..'    '..travel or travel end
  if not text then return clear() end
  if current==node and signature==text then return end
  current,signature=node,text

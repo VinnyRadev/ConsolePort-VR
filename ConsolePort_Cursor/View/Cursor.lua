@@ -280,6 +280,7 @@ end
 -- Cursor state
 ---------------------------------------------------------------
 function Cursor:OnClick()
+	if env.FocusPendingOffer and env.FocusPendingOffer(self) then return end
 	self:SetEnabled(not self:IsShown())
 end
 
@@ -498,7 +499,7 @@ local function bankFocusRoot()
 	if ConsolePortKeyboard and ConsolePortKeyboard:IsVisible() then return ConsolePortKeyboard end
 	for _, name in ipairs(env.StaticPopupStack) do
 		local popup = _G[name]
-		if popup and popup:IsVisible() then return popup end
+		if popup and popup:IsVisible() and not (env.IsDeferredOffer and env.IsDeferredOffer(popup)) then return popup end
 	end
 	local dropdown = Menu and Menu.GetManager and Menu.GetManager():GetOpenMenu()
 	if dropdown and not dropdown:IsForbidden() and dropdown:IsVisible() then return dropdown end
@@ -513,9 +514,9 @@ function Cursor:ScanUI()
 	if CPAPI and CPAPI.GetTalentPlannerPanel then root = CPAPI.GetTalentPlannerPanel() or root end
 	if root then return Node(root) end
 	if db('UIaccessUnlimited') and not CPAPI.IsNativeNavigationActive() then
-		Node(unpack(env.UnlimitedFrameStack))
+		return Node(unpack(env.UnlimitedFrameStack))
 	else
-		Node(Stack:GetVisibleCursorFrames())
+		return Node(Stack:GetVisibleCursorFrames())
 	end
 end
 
@@ -527,8 +528,7 @@ function Cursor:Refresh()
 		self:OnLeaveNode(self.hoveredNode)
 	end
 	if serial ~= self.selectionSerial then return self.boundNode end
-	self:ScanUI()
-	return self:AttemptSelectNode()
+	return self:AttemptSelectNode(self:ScanUI())
 end
 
 function Cursor:RefreshToFrame(frame, refocus)
@@ -540,8 +540,7 @@ function Cursor:RefreshToFrame(frame, refocus)
 		self:SetBasicControls()
 		self:OnLeaveNode(self:GetCurrentNode())
 		self:SetFlashNextNode()
-		Node(self.foreverModal or BankFrame and bankFocusRoot() or frame)
-		return self:AttemptSelectNode()
+		return self:AttemptSelectNode(Node(self.foreverModal or BankFrame and bankFocusRoot() or frame))
 	end
 end
 
@@ -637,6 +636,7 @@ end
 ---------------------------------------------------------------
 -- Navigation and input
 ---------------------------------------------------------------
+local IsNativePointerTarget
 do  -- Create input proxy for basic controls
 	local InputProxy = function(key, self, isDown)
 		Cursor:Input(key, self, isDown)
@@ -777,8 +777,24 @@ do  -- Create input proxy for basic controls
 	-- These controls depend on a native mouse event. A secure click proxy
 	-- still calls Button:Click(), and executing a pin script enters map Lua
 	-- on the addon's call stack. Use the Retail gamepad input API instead.
-	local function IsNativePointerTarget(node, button)
-		if not CPAPI.IsRetailVersion or not WorldMapFrame then return end
+	function Cursor:MapActivation(node,button)
+ if not node or not WorldMapFrame or not WorldMapFrame.IsShown or not WorldMapFrame:IsShown() then return end
+ if node.UiMapID and node.frameId and node.data and node.data.Type and not node.miniMapIcon then
+  -- Questie opens the containing map only when it is different.
+  if button=='LeftButton' and not IsModifierKeyDown() and node.UiMapID==WorldMapFrame:GetMapID() then return false end
+  return not not node:GetScript('OnClick')
+ end
+ if not node.pinTemplate or not node.GetMap or node:GetMap()~=WorldMapFrame then return end
+ if node.IsMouseClickEnabled and not node:IsMouseClickEnabled() then return false end
+ if not node:GetScript('OnMouseUp') then return end
+ local empty=MapCanvasPinMixin and MapCanvasPinMixin.OnClick
+ return (node.OnClick and node.OnClick~=empty or node.OnMouseUp and MapCanvasPinMixin and node.OnMouseUp~=MapCanvasPinMixin.OnMouseUp) and true or false
+end
+
+IsNativePointerTarget = function(node, button)
+ if not WorldMapFrame then return end
+ if SimulateMouseClick and GetMouseFoci and SetCursorPosition and Cursor.MapActivation and Cursor:MapActivation(node,button) then return true end
+ if not CPAPI.IsRetailVersion then return end
 		if node == WorldMapFrame.ScrollContainer then return true end
 		local template = node.pinTemplate
 		if template == 'MapLinkPinTemplate' or template == 'DungeonEntrancePinTemplate'
@@ -811,7 +827,7 @@ do  -- Create input proxy for basic controls
 		if not x or not y then return end
 		local scale = UIParent:GetEffectiveScale()
 		SetCursorPosition(x * scale, y * scale)
-		widget.pointerPress = { encounter = node.encounterID, provider = GetBossWaypointProvider(node, widget.emubtn),
+		widget.pointerPress = { pin=node.pinTemplate, quest=node.questID, poi=node.areaPoiID, owner=node.data, target=node.UiMapID, encounter = node.encounterID, provider = GetBossWaypointProvider(node, widget.emubtn),
 			mapID = WorldMapFrame:GetMapID(), link = node.linkedUiMapID, instance = node.journalInstanceID }
 		Cursor.pointerOwner = widget
 		widget.cursorClicks, widget.cursorMotion = Cursor:IsMouseClickEnabled(), Cursor:IsMouseMotionEnabled()
@@ -824,7 +840,9 @@ do  -- Create input proxy for basic controls
 		local press = widget.pointerPress
 		local allowed = node and IsUsingGamepad() and IsNativePointerTarget(node, widget.emubtn)
 			and (not node.IsEnabled or node:IsEnabled())
-			and node.encounterID == press.encounter and node.linkedUiMapID == press.link
+			and node.pinTemplate==press.pin and node.questID==press.quest and node.areaPoiID==press.poi
+  and node.data==press.owner and node.UiMapID==press.target
+  and node.encounterID == press.encounter and node.linkedUiMapID == press.link
 			and node.journalInstanceID == press.instance
 			and (not press.mapID or WorldMapFrame:GetMapID() == press.mapID)
 			and GetBossWaypointProvider(node, widget.emubtn) == press.provider
@@ -845,7 +863,11 @@ do  -- Create input proxy for basic controls
 		end
 		if not allowed then return ReleasePointer(widget) end
 		local ok, err = pcall(SimulateMouseClick, widget.emubtn)
-		ReleasePointer(widget)
+ ReleasePointer(widget)
+ if CPAPI.JournalCheckpoint then
+  local after=WorldMapFrame:GetMapID()
+  CPAPI.JournalCheckpoint('mapActivate',not ok and 'failed' or after~=press.mapID and 'observed' or 'unverified',press.mapID,after,press.pin or 'map')
+ end
 		if not ok then error(err, 0) end
 	end
 
@@ -1093,6 +1115,8 @@ local function trainerEdge(cursor,key)
 end
 
 function Cursor:Navigate(key)
+	local auction = ConsolePortAHBrowser
+	if auction and auction:IsShown() and auction.Navigate(self:GetCurrentNode(), Node.GetNavigationKey(key)) then return end
 	if self.NavigateEquipmentFlyout and self:NavigateEquipmentFlyout(Node.GetNavigationKey(key)) then return end
 	local panel=ConsolePortAdventurePanel
 	if panel and panel.NavigateBank and panel.NavigateBank(self:GetCurrentNode(),Node.GetNavigationKey(key)) then return end
@@ -1160,16 +1184,20 @@ function Cursor:Navigate(key)
 	if not changed then
 		target, changed = self:SetCurrent(Node.NavigateToClosestCandidate(target, key))
 	end
+	if not changed and self.PanMapEdge then self:PanMapEdge(self:GetCurrentNode(),Node.GetNavigationKey(key)) end
 	return target, changed;
 end
 
-function Cursor:AttemptSelectNode()
+function Cursor:AttemptSelectNode(records)
 	local current = self.Cur
 	if current and current.trackOwner then
 		local target = self:ResolveTrackFocus(current)
 		if target ~= current.node then current = target and {node=target} end
 	end
 	local newObj = Node.NavigateToArbitraryCandidate(current, self.Old, self:GetCenter())
+	if not current and env.InitialQuestNode and not (self.Old and newObj and self.Old.node==newObj.node) then
+		newObj=env.InitialQuestNode(records,newObj) or newObj
+	end
 	local target, changed = self:SetCurrent(newObj)
 	if target then
 		if changed then
@@ -1462,9 +1490,7 @@ function Cursor:Select(node, object, super, triggerOnEnter, automatic, serial)
 		Scroll:To(node, super, self:GetOldNode(), automatic)
 	end
 
-	if (object == 'Slider') then
-		-- TODO: Override:HorizontalScroll(Cursor, node)
-	end
+
 
 	if self.selectionSerial ~= serial then return self.boundNode end
 	if self.petShortcuts and self.petShortcuts ~= node then self:ClearPetShortcuts() end
@@ -1532,7 +1558,7 @@ local function UsableBagItem(node)
 	local id=CPAPI.Scrub(C_Container.GetContainerItemID(bag,slot))
 	local class=id and select(6,C_Item.GetItemInfoInstant(id))
 	local housing=CPAPI.IsRetailVersion and Enum and Enum.ItemClass and Enum.ItemClass.Housing
-	if class==0 or (class==8 or class==12 or class==15 or housing and housing==class) and CPAPI.Scrub(C_Item.GetItemSpell(id)) then return id end
+	if class==0 or (class==8 or class==9 or class==12 or class==15 or housing and housing==class) and CPAPI.Scrub(C_Item.GetItemSpell(id)) then return id end
 end
 local foreverVendor = CPAPI.IsCamelotVersion and bagLimit and C_Container and C_Container.GetContainerItemInfo
 	and C_Item and C_Item.GetItemGUID and ItemLocation and ItemLocation.CreateFromBagAndSlot;
@@ -1754,7 +1780,7 @@ if CPAPI.IsRetailVersion then
 				if IsTrackerRecipient(node) then return node:IsProtected() and 'hardware' or 'tracker',node end
 				local kind=db.Mouse:IsContextualMouseTarget(node)
 				if kind then
-					return (kind=='ability' or node:IsProtected()) and 'hardware' or 'hud-context',node
+					return (kind=='ability' or kind=='draggable' or node:IsProtected()) and 'hardware' or 'hud-context',node
 				end
 				if prefix == '' and IsHUDRecipient(node) then
 					if node:IsProtected() or node:IsObjectType('Slider') or HasPointerScript(node, 'OnDragStart') then
@@ -2236,7 +2262,9 @@ function Cursor:SetClickButtonsForNode(node, macroReplacement, isClickable)
 			else
 				Input:SetButton(modifier .. button, self, node, true, click, true)
 			end
-		elseif macroReplacement then
+		elseif node.pinTemplate and IsNativePointerTarget(node,click) then
+   Input:SetCommand(key,self,true,self:GetEmuClick(node,click))
+  elseif macroReplacement then
 			local unit = UIDROPDOWNMENU_INIT_MENU.unit
 			Input:SetMacro(modifier .. button, self, macroReplacement:format(unit or ''), true)
 		elseif ( click == 'LeftButton' and self:IsDropdownNode(node) ) then

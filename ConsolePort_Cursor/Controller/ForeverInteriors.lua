@@ -49,9 +49,18 @@ function env.CreateInteriorView(map,canvas)
   end
   used=0
  end
+ local checking
+ local function retireSelection()
+  if checking then
+   note('interiorSelection','cancelled',checking.id,checking.page,'view changed before readback')
+   checking=nil
+  end
+ end
  local function clear()
+  retireSelection()
   revision=revision+1
   if view then
+   if env.Paths then env.Paths();env.ActiveFloor,env.ActiveFloorKey=nil,nil end
    view:Hide()
    if picker:IsMenuOpen() then picker:SetMenuOpen(false) end
    env.InteriorFocus=nil
@@ -186,8 +195,12 @@ function env.CreateInteriorView(map,canvas)
   local page=pages[s.id][s.page]
   local selection=s.node and s.site[5] or inside()
   if selection~=s.id or s.selected~=page then
-   fault('interiorSelection','mismatch',selection,s.page)
+   if s.fault then note('interiorSelection','mismatch',s.id,s.page,'selection changed')
+   else fault('interiorSelection','mismatch',selection,s.page) end
+  elseif checking then
+   note('interiorSelection','observed',s.id,s.page,'selection only / artwork separate')
   end
+  checking=nil
   s.ready,s.waiting=0,nil
   if not s.fault then pieces(page,inspect) end
   local ok=not s.fault and used>0 and s.ready==used
@@ -253,6 +266,7 @@ function env.CreateInteriorView(map,canvas)
   local s=session
   local list=pages[s.id]
   local page=list[s.page]
+  retireSelection()
   revision=revision+1
   local token=revision
   release()
@@ -269,12 +283,18 @@ function env.CreateInteriorView(map,canvas)
   status:SetText(LOADING or 'Loading…')
   body:SetAlpha(0)
   layout()
+  checking={id=s.id,page=s.page}
   note('interiorSelection','requested',s.id,s.page,s.reason)
   note('interiorFormat',page.clientOnly and 'client decode required' or 'BLP2 expected',s.id,s.page,
    page.plate and 'plate' or page.drawing and 'drawing' or 'minimap')
+  if env.Paths then
+   env.ActiveFloor,env.ActiveFloorKey=body,s.id*100+s.page
+   env.Paths(body,env.ActiveFloorKey)
+  end
   if not pieces(page,tile) then fault('interiorFormat','rejected',s.page,'invalid layout') end
   RunNextFrame(function()
-   if token~=revision or not valid() then return end
+   if token~=revision then return end
+   if not valid() then retireSelection();return end
    if not layout() then note('interiorViewport','incomplete',s.id,s.page) end
    readPage(0)
    if s.initial then

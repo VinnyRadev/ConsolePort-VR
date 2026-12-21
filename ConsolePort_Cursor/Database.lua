@@ -123,6 +123,11 @@ env.StandaloneFrameStack = {
 	'ReadyCheckFrame';
 	'SplashFrame';
 	'StackSplitFrame';
+	'ColorPickerFrame';
+	'TradeFrame';
+	'ClassTrainerFrame';
+	'BarberShopFrame';
+	'MacroFrame';
 	'UIWidgetCenterDisplayFrame';
 };
 
@@ -133,7 +138,7 @@ env.UnlimitedFrameStack = {
 };
 
 if CPAPI.IsRetailVersion then
-	for _, name in ipairs({'PVPQueueFrame', 'LootFrame', 'QuestFrame', 'GossipFrame', 'MerchantFrame', 'MailFrame', 'BankFrame', 'ItemTextFrame', 'AuctionHouseFrame', 'ProfessionsFrame', 'ProfessionsCustomerOrdersFrame',
+	for _, name in ipairs({'WorldMapFrame', 'StableFrame', 'PVPQueueFrame', 'LootFrame', 'QuestFrame', 'GossipFrame', 'MerchantFrame', 'MailFrame', 'BankFrame', 'ItemTextFrame', 'AuctionHouseFrame', 'ProfessionsFrame', 'ProfessionsCustomerOrdersFrame',
 		'ArchaeologyFrame', 'ItemSocketingFrame', 'TransmogFrame', 'DelvesCompanionConfigurationFrame', 'HouseEditorFrame'}) do
 		tinsert(env.StandaloneFrameStack, name)
 	end
@@ -144,13 +149,15 @@ if CPAPI.IsCamelotVersion then
 	env.ForeverPanelRoots = {
 		'SettingsPanel', 'GameMenuFrame', 'OpenMailFrame', 'MailFrame', 'BankFrame', 'MerchantFrame', 'AuctionHouseFrame',
 		'ProfessionsFrame', 'ProfessionsBookFrame', 'PlayerSpellsFrame', 'CharacterFrame',
-		'QuestLogFrame', 'WorldMapFrame', 'LFGParentFrame', 'PVEFrame', 'PVPUIFrame',
+		'QuestLogFrame', 'WorldMapFrame', 'LegacySystemFrame', 'PetStableFrame', 'KeyRingFrame', 'ClassTrainerFrame', 'TradeFrame', 'BarberShopFrame', 'MacroFrame', 'FriendsFrame', 'ChannelFrame', 'ColorPickerFrame', 'LFGParentFrame', 'PVEFrame', 'PVPUIFrame',
 		'PVPMatchScoreboard', 'ContainerFrameCombinedBags', 'ArchaeologyFrame', 'ItemSocketingFrame', 'CollectionsJournal',
 	};
 	for _, name in ipairs(env.ForeverPanelRoots) do
-		if name ~= 'OpenMailFrame' and name ~= 'ContainerFrameCombinedBags' then
-			tinsert(env.StandaloneFrameStack, name)
+		local registered
+		for _,existing in ipairs(env.StandaloneFrameStack) do
+			if existing==name then registered=true;break end
 		end
+		if not registered then tinsert(env.StandaloneFrameStack, name) end
 	end
 end
 

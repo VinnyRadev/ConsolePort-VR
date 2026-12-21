@@ -70,10 +70,38 @@ function Observer:UpdateFocus()
 	local changed = focus ~= self.focusFrame;
 	if changed then
 		self.focusFrame = focus;
+		self.readFailure = nil;
 		self.focusText, self.focusPos = nil, nil;
 	end
 
 	return focus, changed, valid;
+end
+
+-- Focus does not guarantee both native EditBox accessors. Keep input,
+-- controller send and focus ownership independent of suggestion metadata.
+local function selection(self, focus)
+	self.readStage='GetText'
+	local text=CPAPI.Scrub(focus:GetText())
+	if type(text)~='string' then return end
+	self.readStage='GetUTF8CursorPosition'
+	return CPAPI.Scrub(text,focus:GetUTF8CursorPosition())
+end
+local function readState(self, state)
+	if state==self.readFailure then return end
+	self.readFailure=state
+	if CPAPI.JournalCheckpoint then
+		local reason='readable again'
+		if state then
+			local f=self.focusFrame
+			local access=type(f[self.readStage])=='function' and ' callable' or ' missing'
+			if issecurevariable then
+				local ok,secure=pcall(issecurevariable,f,self.readStage)
+				if ok and not secure then access=access..' overridden' end
+			end
+			reason=self.readStage..(self.forceFrame and ' forced' or ' native')..access
+		end
+		CPAPI.JournalCheckpoint('keyboardRead',state or 'observed','text and caret',state==nil,reason)
+	end
 end
 
 function Observer:OnUpdate(elapsed)
@@ -91,12 +119,15 @@ function Observer:OnUpdate(elapsed)
 		if self.focusText then Keyboard.WordSuggester:Reset();self.focusText,self.focusPos=nil,nil end
 		return
 	end
-	local text, pos = CPAPI.Scrub(focus:GetText(), focus:GetUTF8CursorPosition())
-	if type(text) ~= 'string' or type(pos) ~= 'number' then
+	if self.readFailure=='failed' then return end
+	local ok,text,pos = pcall(selection,self,focus)
+	if not ok or type(text) ~= 'string' or type(pos) ~= 'number' then
+		readState(self,ok and 'unverified' or 'failed')
 		if self.focusText then Keyboard.WordSuggester:Reset() end
 		self.focusText, self.focusPos, Keyboard.cachedFocusText = nil, nil, nil;
 		return
 	end
+	if self.readFailure then readState(self,nil) end
 	if text ~= self.focusText or pos ~= self.focusPos then
 		self.focusText, self.focusPos = text, pos;
 		Keyboard:OnTextChanged(text, pos, focus)
@@ -111,7 +142,7 @@ function env:ToggleObserver(enabled)
 	Observer:SetScript('OnUpdate', enabled and Observer.OnUpdate or nil)
 	if not enabled then
 		Observer.observedFocus,Observer.nativeOwner,lastEdit,lastOwner,origin,sawInput=nil,nil,nil,nil,nil,nil
-		Observer.focusFrame, Observer.focusText, Observer.focusPos = nil, nil, nil;
+		Observer.focusFrame, Observer.focusText, Observer.focusPos, Observer.readFailure = nil, nil, nil, nil;
 		Keyboard:OnFocusChanged(nil)
 	end
 end

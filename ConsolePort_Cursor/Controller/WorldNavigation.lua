@@ -293,23 +293,20 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 		if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then C_SuperTrack.SetSuperTrackedUserWaypoint(true) end
 	end
 	local groupedPOI={[6014]=true,[6015]=true,[7919]=true,[8309]=true,[8310]=true,[8545]=true,[8642]=true}
-	local function researched(row)
-		if row[19] and not (C_Covenants and C_Covenants.GetActiveCovenantID and C_Covenants.GetActiveCovenantID()==row[19]) then return false end
-		if not row[18] then return true end
-		local info=C_Garrison and C_Garrison.GetTalentInfo and C_Garrison.GetTalentInfo(row[18])
-		return info and info.researched
-	end
 	local function layoutSites(buttons,sites,size)
 		if not sites or not sites[1] then return end
 		local parent=map:GetCanvas()
 		local scale=canvas:GetCanvasScale()
 		if not scale or scale<=0 then return end
+		local width,height=parent:GetWidth(),parent:GetHeight()
+		if width<=0 or height<=0 then return end
 		for i,site in ipairs(sites) do
 			local b=buttons[i]
 			b:SetSize(size/scale,size/scale)
 			b:ClearAllPoints()
-			b:SetPoint('CENTER',parent,'TOPLEFT',site[1]*parent:GetWidth(),-site[2]*parent:GetHeight())
+			b:SetPoint('CENTER',parent,'TOPLEFT',site[1]*width,-site[2]*height)
 		end
+		return true
 	end
 	local function portalLayout()
 		if portalMap then layoutSites(portalButtons,portalList,36) end
@@ -362,10 +359,7 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 			if nearest and not tie then hidden[nearest]=true end
 		end
 		for _,row in ipairs(rows) do
-			if researched(row) and (not row[5] or row[5]==faction) and (not row[6] or level>=row[6]) and
-				(not row[7] or done(row[7]) or (row[15] and C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(row[15])) or (row[10] and C_QuestLog.IsQuestFlaggedCompletedOnAccount and C_QuestLog.IsQuestFlaggedCompletedOnAccount(row[7]))) and (not row[8] or not done(row[8])) and (not row[9] or row[9]==class) and
-				(not row[11] or (C_Map.GetMapArtID and C_Map.GetMapArtID(row[11])==row[12])) and
-				(not row[13] or (PlayerHasToy and PlayerHasToy(row[13])) or (row[14] and C_Item and C_Item.GetItemCount and C_Item.GetItemCount(row[14])>0)) then
+			if env.EligiblePortal(row,faction,level,class,done) then
 				local info=C_Map.GetMapInfo(row[3])
 				local localized=info and info.name
 				local title=row[4]~='' and row[4] or localized
@@ -538,6 +532,10 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 	local function showInstance(b)
 		GameTooltip:SetOwner(b,'ANCHOR_RIGHT')
 		local groupSize=siteTooltip(b)
+  if CPAPI.AdventureEntrance and b.RegisterForClicks then
+   local ok,zone=pcall(CPAPI.AdventureEntrance,b.site)
+   if ok and zone then GameTooltip:AddLine('Secondary click • Armory • '..zone,1,.82,0);GameTooltip:Show() end
+  end
 		if CPAPI.JournalCheckpoint then
 			readEntrances()
 			if groupSize>1 then
@@ -618,6 +616,12 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 					lines=lines+1
 					if row[6] then GameTooltip:AddLine('Then '..row[6],1,.82,0);lines=lines+1 end
 				end
+			end
+			if env.db('travelTimers') then
+				local ok,when=false
+            if CPAPI.AdventureTiming then ok,when=pcall(CPAPI.AdventureTiming,r) end
+            GameTooltip:AddLine(ok and when or 'Arrival, departure and crossing time unknown',.8,.8,.8)
+				lines=lines+1
 			end
 			GameTooltip:Show()
 			local n=GameTooltip.NumLines and GameTooltip:NumLines()
@@ -905,20 +909,22 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 					local b=entrances[count]
 					if not b then
 						b=newSiteButton(showInstance,leaveInstance)
-						if interior then
-							local press
-							b:SetScript('OnMouseDown',function(self) press=self.site end)
-							b:SetScript('OnClick',function(self)
-								local stale=press and press~=self.site
-								press=nil
-								if not stale and self:IsVisible() and siteMap==map:GetMapID() and not InCombatLockdown() then
-									interior:Entrance(self)
-								end
-							end)
-						else
-							b:SetScript('OnClick',showInstance)
-						end
-						entrances[count]=b
+      if b.RegisterForClicks then b:RegisterForClicks('LeftButtonUp','RightButtonUp') end
+						local press
+      b:SetScript('OnMouseDown',function(self) press=self.site end)
+      b:SetScript('OnClick',function(self,key)
+       local stale=press and press~=self.site
+       press=nil
+       if stale or not self:IsVisible() or siteMap~=map:GetMapID() or InCombatLockdown() then return end
+       if key=='RightButton' then
+        if CPAPI.AdventureEntrance then
+         local ok=pcall(CPAPI.AdventureEntrance,self.site,true)
+         if not ok and CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('armorySource','failed','entrance') end
+        end
+       elseif interior then interior:Entrance(self)
+       else showInstance(self) end
+      end)
+      entrances[count]=b
 					end
 					if b.label~=site[3] then
 						leaveInstance(b)
@@ -1011,7 +1017,9 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 			end
 		end)
 	end
+	local roads=env.RoadNavigation and env.RoadNavigation(map,layoutSites,geographical,siteLevel)
 	local function updateView(event)
+		if roads then roads() end
 		refresh()
 		if interior then interior:Sync(event) end
 	end
@@ -1020,11 +1028,15 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 	map:HookScript('OnHide',function() updateView('close') end)
 	hooksecurefunc(map,'SetMapID',function() updateView('map') end)
 	if forever then
-		if map.RefreshAllDataProviders then hooksecurefunc(map,'RefreshAllDataProviders',refresh) end
+		if map.RefreshAllDataProviders then hooksecurefunc(map,'RefreshAllDataProviders',function()
+			refresh()
+			if roads and map:IsVisible() then roads(true) end
+		end) end
 		if map.AddDataProvider then hooksecurefunc(map,'AddDataProvider',function(_,provider)
 			if map:IsVisible() and provider and provider.pin and provider.pin.RefreshOverlays then refresh() end
 		end) end
 		if map.OnCanvasScaleChanged then hooksecurefunc(map,'OnCanvasScaleChanged',function()
+			if roads then roads() end
 			if not map:IsVisible() then return end
 			local id=map:GetMapID()
 			if waitingForLayer or art and canvas.zoomLevels and canvas.zoomLevels[1] and canvas:GetCurrentLayerIndex()~=layer
@@ -1034,7 +1046,13 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 				if layoutTransport then layoutTransport() end
 			end
 		end) end
-	elseif map.OnCanvasScaleChanged then hooksecurefunc(map,'OnCanvasScaleChanged',refresh) end
+	elseif map.OnCanvasScaleChanged then hooksecurefunc(map,'OnCanvasScaleChanged',function()
+		if roads then roads() end
+		refresh()
+	end) end
+	if not forever and roads and map.RefreshAllDataProviders then
+		hooksecurefunc(map,'RefreshAllDataProviders',function() if map:IsVisible() then roads(true) end end)
+	end
 	env.db:RegisterCallback('Settings/revealUnexploredMap',refresh)
 	local events = CreateFrame('Frame')
 	events:RegisterEvent('PLAYER_ENTERING_WORLD')
@@ -1079,11 +1097,11 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 		if interior and (event=='BOSS_KILL' or event=='ENCOUNTER_END' or event=='UPDATE_INSTANCE_INFO') then
 			return interior:Sync(event,key,...)
 		end
+		if roads and (event=='PLAYER_REGEN_DISABLED' or event=='PLAYER_REGEN_ENABLED') then roads() end
 		if event=='CVAR_UPDATE' and key~='showDungeonEntrancesOnMap' then return end
 		if interior then interior:Sync(event) end
 		if event~='ZONE_CHANGED' and event~='ZONE_CHANGED_INDOORS' and event~='PLAYER_LEAVING_WORLD' and map:IsVisible() then refresh() end
 	end)
-	if interior and map:IsVisible() then updateView('open') end
 	EventRegistry:RegisterCallback('WorldMapMaximized', refresh, events)
 	EventRegistry:RegisterCallback('WorldMapMinimized', refresh, events)
 	if env.PortalSites and C_AreaPoiInfo and C_Map.GetUserWaypoint and C_QuestLog and UiMapPoint then
@@ -1097,5 +1115,5 @@ EventUtil.ContinueOnAddOnLoaded('Blizzard_WorldMap', function()
 		pe:SetScript('OnEvent',function() if map:IsVisible() then portalRefresh() end end)
 		portalRefresh()
 	end
-	refresh()
+	if map:IsVisible() and (interior or roads) then updateView('open') else refresh() end
 end)

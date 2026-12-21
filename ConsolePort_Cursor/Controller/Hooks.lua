@@ -214,7 +214,7 @@ function Hooks:GetCancelClickHandler(node)
 			current=current:GetParent()
 		end
 	end
-	return node and (node.OnCancelClick or node:GetAttribute(env.Attributes.CancelClick));
+	return node and (node.OnCancelClick or node:GetAttribute(env.Attributes.CancelClick) or env.PanelBack and env.PanelBack(node));
 end
 
 
@@ -519,8 +519,190 @@ do -- Tooltip hooking
 		if bagPrompted[tip] then tip:Show() end
 	end
 
+	-- The primary item tooltip owns Blizzard's comparison pair. Never change its CVar.
+	local review,tracked,previous=nil,{},{}
+	local function evidence(key,phase,want,seen)
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint(key,phase,want,seen) end
+	end
+	local function reset(t)
+		if not tracked[t] then return end
+		if not t:IsForbidden() and t.suppressAutomaticCompareItem==true then t.suppressAutomaticCompareItem=previous[t] end
+		tracked[t],previous[t]=nil,nil
+		if t==review then review=next(tracked) end
+	end
+	local function request(t)
+		if t:IsForbidden() or not t.supportsItemComparison or not db('manualComparison') then return end
+		if t==GameTooltip or t==ItemRefTooltip then
+			if not tracked[t] then
+				tracked[t],previous[t]=true,t.suppressAutomaticCompareItem
+			end
+			review=t
+			if GameTooltip_SuppressAutomaticCompareItem then GameTooltip_SuppressAutomaticCompareItem(t)
+			else t.suppressAutomaticCompareItem=true end
+		end
+	end
+	local function comparisonsVisible(t)
+		if t.shoppingTooltips then
+			for _,s in ipairs(t.shoppingTooltips) do
+				if s:IsShown() and s:IsOwned(t) then return true end
+			end
+		end
+		return false
+	end
+	local function compare(t,held,changed)
+		if not tracked[t] or t:IsForbidden() then return end
+		local manager=TooltipComparisonManager
+		local before=comparisonsVisible(t)
+		if not held and (before or manager and manager.tooltip==t) then
+			if manager then manager:Clear(t) end
+			for _,s in ipairs(t.shoppingTooltips or {}) do if s:IsShown() and s:IsOwned(t) then s:Hide() end end
+		elseif held and not before and changed and t:IsShown() and GameTooltip_ShowCompareItem then
+			GameTooltip_ShowCompareItem(t)
+		end
+		if changed or before and not held then
+			local after=comparisonsVisible(t)
+			held=not not held
+			evidence('itemCompare',after==held and 'observed' or held and 'unverified' or 'incomplete',held,after)
+		end
+	end
+	function CPAPI.RefreshItemComparison()
+		if not review then return end
+		local manual=db('manualComparison')
+		local held=IsShiftKeyDown()
+		if held then compare(review,true,true) end
+		for t in pairs(tracked) do
+			if not held then compare(t,false,true) end
+			if not manual then reset(t) end
+		end
+	end
+	local function clearItem(t)
+		if tracked[t] then compare(t,false,false);reset(t) end
+	end
+	local forms={
+		['Improves your chance to hit by #%']='Hit',['Improves chance to hit by #%']='Hit',
+		['Improves your chance to get a critical strike by #%']='Critical Strike',['Improves critical strike chance by #%']='Critical Strike',
+	['Increased Defense +#']='Defense',['Increases defense by #']='Defense',
+	['+# Attack Power']='Attack Power',['+# Defense']='Defense',
+	['Increases your chance to hit by #%']='Hit',
+	['Improves your chance to hit with spells by #%']='Spell Hit',
+	['Improves your chance to get a critical strike with spells by #%']='Spell Critical Strike',
+		['Increases your chance to dodge an attack by #%']='Dodge',['Improves dodge chance by #%']='Dodge',
+		['Increases damage and healing done by magical spells and effects by up to #']='Spell Damage & Healing',
+		['Increases damage done by magical spells and effects by up to #']='Spell Damage',
+		['Increases healing done by spells and effects by up to #']='Spell Healing',
+		['Increases healing by up to #']='Spell Healing',['Increases spell damage by up to #']='Spell Damage',
+		['Increases attack power by #']='Attack Power',['Increases your attack power by #']='Attack Power',
+		['Restores # mana every 5 sec']='MP5',['Restores # mana every 5 seconds']='MP5',
+		['Increases defense rating by #']='Defense Rating',
+		['Increases your hit rating by #']='Hit Rating',['Increases your critical strike rating by #']='Crit Rating',
+		['Increases spell power by #']='Spell Power',['Increases your dodge rating by #']='Dodge Rating',
+        ['Improves your chance to hit with melee attacks by #%']='Melee Hit',
+        ['Improves your chance to hit with ranged attacks by #%']='Ranged Hit',
+        ['Improves your chance to hit with all spells by #%']='Spell Hit',
+        ['Increases your chance to hit with spells by #%']='Spell Hit',
+        ['Increases your chance to get a critical strike by #%']='Critical Strike',
+        ['Improves your chance to get a critical strike with all spells by #%']='Spell Critical Strike',
+        ['Increases your chance to get a critical strike with spells by #%']='Spell Critical Strike',
+        ['Increases your chance to dodge by #%']='Dodge',
+        ['Increases your chance to parry an attack by #%']='Parry',
+        ['Increases your chance to parry by #%']='Parry',
+        ['Improves your chance to parry an attack by #%']='Parry',
+        ['Increases your chance to block attacks with a shield by #%']='Block',
+        ['Increases the block value of your shield by #']='Block Value',
+        ['+# Shield Block Value']='Block Value',['+# Defense Rating']='Defense Rating',
+        ['Increases your defense by #']='Defense',['Increases defense skill by #']='Defense',
+        ['Increases your defense rating by #']='Defense Rating',
+        ['Increases ranged attack power by #']='Ranged Attack Power',
+        ['Increases your ranged attack power by #']='Ranged Attack Power',
+        ['+# Ranged Attack Power']='Ranged Attack Power',
+        ['Increases healing done by magical spells and effects by up to #']='Spell Healing',
+        ['Increases damage done by spells and effects by up to #']='Spell Damage',
+        ['Restores # health every 5 sec']='HP5',['Restores # health every 5 seconds']='HP5',
+        ['Increases your spell hit rating by #']='Spell Hit Rating',
+        ['Increases your spell critical strike rating by #']='Spell Crit Rating',
+        ['Increases your parry rating by #']='Parry Rating',
+        ['Increases your shield block rating by #']='Block Rating',
+        ['Increases your haste rating by #']='Haste Rating',
+        ['Increases your expertise rating by #']='Expertise Rating',
+        ['Increases your armor penetration rating by #']='Armor Penetration Rating',
+        ['+#% Chance to Hit']='Hit',['+#% Chance to Crit']='Critical Strike',
+	}
+	-- Reuse one recognized transformation only. Always read the current line's color.
+	local lastRaw,lastResult,lastLabel,lastEmbedded
+	local seenStats={}
+	local function formatStat(raw)
+		if raw==lastRaw then return lastResult,lastLabel,lastEmbedded end
+		local embedded=raw:match('^|[cC][fF][fF]00[fF][fF]00(.-)|r$')
+		local body=embedded or raw
+		local equipped=body:match('^Equip:%s*(.+)$')
+		local text=(equipped or body):gsub('%s+$','')
+        -- Accept color wrappers only when they cover a complete green effect.
+        if text:find('|',1,true) then return end
+	local start,n,tail=text:match('^(.-)(%d+%.%d+)(.*)$')
+	if not n then start,n,tail=text:match('^(.-)(%d+)(.*)$') end
+		local key=n and (start..'#'..tail):gsub('%.$','') or ''
+		-- Native avoidance descriptions capitalize the ability on some clients.
+		key=key:gsub('chance to Dodge','chance to dodge'):gsub('chance to Parry','chance to parry')
+	local label=forms[key]
+        local school=key:match('^Increases damage done by (%a+) spells and effects by up to #$')
+        if school and (school=='Arcane' or school=='Fire' or school=='Frost' or school=='Holy' or school=='Nature' or school=='Shadow') then
+         label=school..' Damage'
+        end
+	local enemy=key:match('^%+# Attack Power against (%u%l+)$') or key:match('^Increases attack power against (%u%l+) by #$')
+	if enemy then label='Attack Power vs. '..enemy end
+		local result
+		if label then
+			result='+'..n..(tail:sub(1,1)=='%' and '% ' or ' ')..label
+		else
+			local heal,damage=text:match('^Increases healing done by up to (%d+) and damage done by up to (%d+) for all magical spells and effects%.?$')
+			if heal then
+				result='Spell Healing up to +'..heal..' / Spell Damage up to +'..damage
+				label='Spell Healing and Damage'
+			elseif equipped and text~='' then
+				-- Keep the full wording of conditional and unrecognized effects.
+				result,label=equipped,'Equip prefix'
+			else return end
+		end
+		if embedded then result=raw:sub(1,10)..result..'|r' end
+		if #raw<=160 then lastRaw,lastResult,lastLabel,lastEmbedded=raw,result,label,embedded end
+		return result,label,embedded
+	end
+	local function simplify(t)
+		if not (t.NumLines and t.GetName and db('shortGreenStats')) then return end
+		local name=t:GetName()
+		if not name then return end
+		for i=2,t:NumLines() do
+			local line=_G[name..'TextLeft'..i]
+			local raw=line and CPAPI.Scrub(line:GetText())
+			if type(raw)=='string' and #raw<=220 and (raw:sub(1,6)=='Equip:' or raw:sub(1,2)=='|c' or raw:sub(1,2)=='|C'
+                or raw:sub(1,1)=='+' or raw:find('^Increases ') or raw:find('^Improves ') or raw:find('^Restores ')) then
+				local result,label,embedded=formatStat(raw)
+				if result and result~=raw then
+                    local r,g,b=line:GetTextColor()
+					if embedded or (CPAPI.Scrub(r)==0 and CPAPI.Scrub(g)==1 and CPAPI.Scrub(b)==0) then
+						line:SetText(result)
+						local ok=CPAPI.Scrub(line:GetText())==result
+						local kind=(label=='Dodge' or label=='Parry' or label=='Spell Healing and Damage' or label=='Equip prefix') and label or 'other'
+						if seenStats[kind]~=ok then
+							evidence('itemCompact',ok and 'observed' or 'mismatch',label,ok)
+							seenStats[kind]=ok
+						end
+					end
+				end
+			end
+		end
+	end
+	if ItemRefTooltip and ItemRefTooltip.HookScript then
+		ItemRefTooltip:HookScript('OnTooltipCleared',clearItem)
+		ItemRefTooltip:HookScript('OnHide',clearItem)
+	end
+	if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPreCall and Enum.TooltipDataType then
+		TooltipDataProcessor.AddTooltipPreCall(Enum.TooltipDataType.Item, request)
+	end
 	local function OnTooltipSetItem(self, data)
 		if self:IsForbidden() then return end
+		simplify(self)
+		if review==self then compare(self,IsShiftKeyDown(),false) end
 		if ConsolePort.AddBagAuctionPrice then ConsolePort:AddBagAuctionPrice(self, data) end
 		local owner = self:GetOwner()
 		if Hooks:IsPromptProcessingValid(owner) then
@@ -625,6 +807,7 @@ do -- Tooltip hooking
 
 	if GameTooltip and GameTooltip.HookScript then
 		GameTooltip:HookScript('OnTooltipCleared', function(tip)
+			clearItem(tip)
 			bagPrompted[tip] = nil
 			if tip == Hooks.spellTooltip then Hooks.spellID, Hooks.spellTooltip, Hooks.spellOwner, Hooks.spellBookInfo = nil end
 		end)
@@ -676,6 +859,7 @@ do -- Tooltip hooking
 	end)
 
 	GameTooltip:HookScript('OnHide', function()
+		clearItem(GameTooltip)
 		if Hooks.pendingAction then
 			ConsolePort:ClearPendingRingAction()
 			Hooks.pendingAction = nil;

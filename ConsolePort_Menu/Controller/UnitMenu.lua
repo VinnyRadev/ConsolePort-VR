@@ -205,6 +205,8 @@ function UnitMenuTrigger:OnLoad()
 end
 
 function UnitMenuTrigger:SetOverride(key)
+	-- The directional shoulder already owns its nearest action and hold.
+	if CPAPI.DirectionalBinding and CPAPI.DirectionalBinding(self.binding,key) then return end
 	db.Layers:Claim(self, 'OVERRIDE', key, 'click', self, key:match('[^-]+$'))
 end
 
