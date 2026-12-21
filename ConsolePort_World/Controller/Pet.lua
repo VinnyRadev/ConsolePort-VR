@@ -207,7 +207,7 @@ function PetAction:PostClick(button)
 	if button == 'MiddleButton' then
 		return self:GetParent():ToggleEditRow(self:GetID())
 	end
-	if GetPetActionInfo(self:GetID()) == 'PET_ACTION_MOVE_TO' then
+	if GetPetActionInfo(self:GetID()) == 'PET_ACTION_MOVE_TO' and not db.Mouse.placement then
 		db.Mouse:SetFreeCursor()
 	end
 end

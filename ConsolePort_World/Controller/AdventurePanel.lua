@@ -1,7 +1,7 @@
 local env,db=CPAPI.GetEnv(...)
 local A=env.Adventure
 local access=CPAPI.IsCamelotVersion and A.Access
-local guild=CPAPI.IsCamelotVersion and A.Guild
+local guild=A.Guild
 local function check(...)
  if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint(...) end
 end
@@ -10,9 +10,18 @@ local frame,search,heading,source
 local rows,tabs={},{}
 local view,page,filter='Adventure',1,'Personal'
 local groups={Bank={}}
+local plan=A.Plan
+local tabNames={'Adventure','Bank','Chronicle'}
+if plan then
+	for _,key in ipairs(plan.tabs) do
+		groups[key]=plan.groups[key]
+		tabNames[#tabNames+1]=key
+	end
+end
 local function bankGroups()
 	local list={'Personal'}
-	if CPAPI.IsCamelotVersion then return {'Personal','Guild'} end
+	if guild then list[#list+1]='Guild' end
+	if CPAPI.IsCamelotVersion then return list end
 	if C_Bank and C_Bank.FetchPurchasedBankTabIDs and Enum.BankType and Enum.BankType.Account then list[#list+1]='Warband' end
 	if REAGENTBANK_CONTAINER and IsReagentBankUnlocked then list[#list+1]='Reagents' end
 	return list
@@ -20,8 +29,8 @@ end
 local category, defaultIcon
 local sidebar,cards,arrows={},{},{}
 local emptyIcon,emptyTitle,placeholder
-local labels={Guild='Guild bank',Personal='Personal bank',Warband='Warband bank',Reagents='Reagent storage'}
-local art={Guild=133785,Adventure=134269,Bank=133785,Personal=133785,Warband=133784,Reagents=132907}
+local labels={Settlements='Settlement Guide',Companions='Companion History',Preparation='Readiness',Guild='Guild bank',Personal='Personal bank',Warband='Warband bank',Reagents='Reagent storage'}
+local art={Armory=132334,Recipes=134939,Reputation=236681,Plan=132763,Chronicle=133743,Guild=133785,Adventure=134269,Bank=133785,Personal=133785,Warband=133784,Reagents=132907}
 local function atlas(name)
 	return name and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(name) and name or nil
 end
@@ -43,10 +52,14 @@ local function control(parent,title,icon,width,fn,iconOnly)
 	local b=CreateFrame('Button',nil,parent);b:SetSize(width,30);b:SetScript('OnClick',fn)
 	b.fill=tint(b,.11,.095,.07,.87);b:SetHighlightTexture('Interface\\Buttons\\UI-Listbox-Highlight2','ADD')
 	b.pic=texture(b,icon,iconOnly and 26 or 20,iconOnly and 'CENTER' or 'LEFT',iconOnly and 0 or 6,0)
-	b.caption=text(b,'GameFontHighlight','LEFT',32,0);b.caption:SetText(iconOnly and '' or title)
+	b.caption=text(b,width==98 and 'GameFontHighlightSmall' or 'GameFontHighlight','LEFT',width==98 and 29 or 32,0)
+ if width==98 then b.caption:SetWidth(67);b.caption:SetJustifyH('LEFT') end
+ b.caption:SetText(iconOnly and '' or title)
 	b.label=title;b.cpAdventureAction=title
 	b:SetScript('OnEnter',function(self) GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(self.label);GameTooltip:Show() end)
-	b:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
+	local function release(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
+	b:SetScript('OnLeave',release)
+	b:SetScript('OnHide',release)
 	return b
 end
 local function selectControl(b,selected)
@@ -133,7 +146,32 @@ local function adventure()
 		for _,q in ipairs(C_GossipInfo.GetAvailableQuests() or {}) do activity(q,true) end
 	end
 	if count==0 and not access then row('No weekly activities reported') end
-	if access then access.Build(section,rows) end
+	if plan and plan.Recommend then
+  local recommendation=plan.Recommend()
+  if recommendation then
+   section('Your plan',132763)
+   row(recommendation,nil,function() A.Open('Plan','Goals') end,132763)
+   row('Review supplies and equipment',nil,function() A.Open('Plan','Preparation') end,134400)
+  end
+ end
+ if plan and plan.ResumeLabel then
+  local label,run=plan.ResumeLabel()
+  local suggestion,checkService=plan.ContextRowSafe()
+  if label or suggestion then
+   section('Adventure')
+   if label then row(label,nil,run,132763) end
+   if suggestion then row(suggestion,nil,checkService,134269) end
+  end
+ end
+ if plan and plan.Buffs then
+  section('World Buffs',136116)
+  plan.Buffs(function(e)
+   local mark=e.manual and ' • clear note '..date('%H:%M',e.manual) or e.correct and ' • note sighting' or ''
+   row(e.name..' • '..e.state..' / '..e.source:match('^[^•]+')..(e.at and ' • '..date('%b %d %H:%M',e.at) or '')..mark,nil,e.correct,e.icon)
+  end)
+  if plan.Reminder then row('Personal expiry reminder • '..(plan.Reminder() or 'Off'),nil,function() plan.Reminder(true) end,134377) end
+ end
+ if access then access.Build(section,rows) end
 	log('weekly','displayedCount',count)
 end
 local function matches(name)
@@ -143,6 +181,10 @@ end
 local cells,status,launcher={},nil,nil
 -- The Forever stats ScrollBox clips its children. Keep the existing anchor
 -- and follow the actual stats pane instead of relying on sidebar numbers.
+local pendingHide
+local function focusedLauncher()
+	return ConsolePortCursor and ConsolePortCursor:IsShown() and ConsolePortCursor:GetCurrentNode()==launcher
+end
 local function syncLauncher()
 	if not launcher then return end
 	local stats=CharacterFrame.GetStatsPane and CharacterFrame:GetStatsPane()
@@ -152,7 +194,24 @@ local function syncLauncher()
 	local tab=wanted and 'stats' or frame and frame:IsShown() and 'dashboard' or
 		not PaperDollFrame:IsVisible() and 'closed' or pane==PaperDollFrame.EquipmentManagerPane and 'equipment' or
 		pane==PaperDollFrame.TitleManagerPane and 'titles' or 'other'
-	local focus=ConsolePortCursor and ConsolePortCursor:GetCurrentNode()==launcher
+	local focus=focusedLauncher()
+	-- A parent may already be invisible while its child's OnHide and
+	-- the cursor release are still pending in this very same dispatch.
+	if not wanted and focus and not launcher:IsVisible() then
+		if not pendingHide then
+			pendingHide=true
+			check('adventureLauncher','pending',false,false,tab..' releasing')
+			C_Timer.After(0,function()
+				if not pendingHide then return end
+				pendingHide=nil
+				local held=focusedLauncher()
+				check('adventureLauncher',(held or launcher:IsVisible()) and 'mismatch' or 'confirmed',
+					false,launcher:IsVisible(),held and 'hidden focus retained' or 'released')
+			end)
+		end
+		return
+	end
+	pendingHide=nil
 	local ok=launcher:IsVisible()==wanted and (wanted or not focus)
 	check('adventureLauncher',ok and 'confirmed' or 'mismatch',wanted,launcher:IsVisible(),tab..(focus and ' focused' or ''))
 end
@@ -177,16 +236,78 @@ local function bank(mode,snapshot)
 	end
 	for _,e in ipairs(data.rows) do
 		local name=e.link:match('%[(.-)%]') or e.link
-		if matches(name) then row(nil,e.link);rows[#rows].item=e end
-	end
+		if matches(name) or search:GetText()==e.link:match('item:(%d+)') then
+   local _,kind,sub
+   if C_Item and C_Item.GetItemInfoInstant then _,kind,sub=C_Item.GetItemInfoInstant(e.link) end
+   row(nil,e.link)
+   local r=rows[#rows]
+   r.item=e;r.label=name;r.section=kind and kind~='' and kind or 'Stored items'
+   r.sort=r.section..'/'..string.format('%06d/%06d',e.bag or 0,e.slot or #rows)
+  end
+ end
+ table.sort(rows,function(x,y)return x.sort<y.sort end)
+end
+local rememberGrid
+local focusResult
+local secondary,related,returnTo,revision,folded=nil,nil,nil,0,{}
+local returnFromGrid
+local function adventureBack()
+	if InCombatLockdown() then return end
+	if related then related.back()
+	elseif returnTo then returnFromGrid(returnTo)
+	elseif view=='Armory' and rows[1] and rows[1].item and rows[1].item.key=='list:Back to '..filter then rows[1].fn() end
+end
+local function adventureOptions(node)
+	if not InCombatLockdown() and node.entry and node.entry.item and not node.entry.item.command and not related then secondary(node) end
+end
+-- Armory owns only the current cell's shopping tips. Leave the primary
+-- and other panels' comparison preferences alone when Shift changes.
+local function armoryCompare(b)
+ local tip=GameTooltip
+ if view~='Armory' or not b or not tip:IsOwned(b) or not tip:IsShown() then return end
+ local e=b.entry and b.entry.item
+ if not e or not e.id or not C_Item.IsEquippableItem or not CPAPI.Scrub(C_Item.IsEquippableItem(e.id)) then return end
+ local function visible()
+  for _,side in ipairs(tip.shoppingTooltips or {}) do
+   if side:IsShown() and side:IsOwned(tip) then return true end
+  end
+  return false
+ end
+ local held=not not IsShiftKeyDown()
+ if held then
+  if not visible() and GameTooltip_ShowCompareItem then GameTooltip_ShowCompareItem(tip) end
+ else
+  if TooltipComparisonManager and TooltipComparisonManager.tooltip==tip then TooltipComparisonManager:Clear(tip) end
+  for _,side in ipairs(tip.shoppingTooltips or {}) do
+   if side:IsShown() and side:IsOwned(tip) then side:Hide() end
+  end
+ end
+ local shown=visible()
+ check('itemCompare',shown==held and 'observed' or held and 'unverified' or 'incomplete',held,shown,'Armory')
 end
 local function tooltip(b)
 	local e=b.entry and b.entry.item
 	if not e then return end
+	if guild and filter=='Guild' and not related and not e.command then
+  local _,id,_,tab=guild.View()
+		if id~=e.bag or not tab then
+			if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+			A.Changed('Bank');return
+		end
+	end
 	GameTooltip:SetOwner(b,'ANCHOR_RIGHT')
-	if e.link then GameTooltip:SetHyperlink(e.link) else GameTooltip:SetItemByID(e.id) end
+ if view=='Armory' and e.id and GameTooltip_SuppressAutomaticCompareItem then
+  GameTooltip_SuppressAutomaticCompareItem(GameTooltip)
+ end
+	if e.link then GameTooltip:SetHyperlink(e.link) elseif e.id then GameTooltip:SetItemByID(e.id)
+ elseif e.recipe and e.pattern then GameTooltip:SetItemByID(e.pattern)
+ elseif e.recipe and GameTooltip.SetSpellByID then GameTooltip:SetSpellByID(e.recipe) end
+	if (view~='Bank' or related or e.command) and plan then plan.Tooltip(b,GameTooltip,view=='Armory')
+ elseif view=='Bank' and GameTooltip.AddLine then GameTooltip:AddLine((labels[filter] or filter)..' • '..(status:GetText() or ''),1,.84,.48,true) end
+	if GameTooltip.NumLines and CPAPI.Scrub(GameTooltip:NumLines())==0 then GameTooltip:Hide();return end
 	GameTooltip:Show()
-	if guild and filter=='Guild' then
+	armoryCompare(b)
+	if guild and filter=='Guild' and not related and not e.command then
 		local owned=GameTooltip:IsOwned(b) and GameTooltip:IsShown()
 		check('guildTooltip',owned and 'observed' or 'unverified',e.bag,e.slot,'item owner and visibility')
 	end
@@ -200,10 +321,23 @@ local function cell(i)
 	b:SetSize(40,40);b:SetPoint('TOPLEFT',199+((i-1)%10)*48,-131-math.floor((i-1)/10)*47)
 	b.up=b:CreateTexture(nil,'OVERLAY');b.up:SetSize(15,15);b.up:SetPoint('TOPLEFT')
 	b.up:SetAtlas('bags-greenarrow')
-	b:SetScript('OnEnter',tooltip);b.cpAdventureAction='Inspect'
-	b:SetScript('OnLeave',function(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end)
-	b:SetScript('OnClick',function(self)
-		if self.entry and self.entry.fn then self.entry.fn() else tooltip(self) end
+	b:SetScript('OnEnter',function(node) if rememberGrid then rememberGrid(node) end;tooltip(node) end);b.cpAdventureAction='Inspect'
+	local function release(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() end end
+	b:SetScript('OnLeave',release)
+	b:SetScript('OnHide',release)
+	if plan and b.RegisterForClicks then b:RegisterForClicks('LeftButtonUp','RightButtonUp') end
+ b:SetScript('OnClick',function(self,button)
+  if InCombatLockdown() or not self.entry then return end
+  if rememberGrid and not related then rememberGrid(self) end
+  if button=='RightButton' then
+   if related then related.back()
+   elseif filter=='Guild' and self.entry.section and not self.entry.item.command and plan then
+    secondary(self)
+   elseif secondary and filter~='Guild' and self.entry.item and not self.entry.item.command then secondary(self) end
+   return
+  end
+  if self.entry.destination or self.entry.item.day then secondary(self,true);return end
+  if self.entry and self.entry.fn then self.entry.fn() else tooltip(self) end
 	end)
 	cells[i]=b
 	return b
@@ -373,20 +507,50 @@ local function paintAccess(b,e)
 	if not ok then check('accessCard','mismatch',e.access,e.tag,'text or progress') end
 end
 local bankScroll, bankRange, syncingScroll
+local gridLines,headers,memory={},{},{}
+local cols,depth=10,7
+rememberGrid=function(focused)
+ if related or not groups[view] then return end
+ local node=focused or ConsolePortCursor and ConsolePortCursor:GetCurrentNode()
+ local entry=node and node.entry
+ local last=memory[view] or {}
+ if last.filter~=filter then last.key,last.index=nil,nil end
+ last.page,last.filter=page,filter
+ if entry and entry.item then last.key=entry.sort or entry.item.link;last.index=node.cpBankCell end
+ memory[view]=last
+end
+local function arrange()
+ wipe(gridLines)
+ if not groups[view] then return end
+ local sectioned=view~='Bank' or related~=nil or rows[1] and rows[1].section~=nil
+ cols=math.max(1,math.min(10,(((frame.GetWidth and frame:GetWidth()) or 742)-240)/48))
+ cols=math.floor(cols)
+ depth=sectioned and 5 or 7
+ local line
+ for _,entry in ipairs(rows) do
+  local e=entry.item
+  local title=sectioned and (entry.section or e.category or e.instance or e.source or view) or filter
+  local wide=sectioned and not e.id and not e.link and not e.recipe
+  if not line or line.title~=title or line.wide~=wide or #line>=(wide and 1 or cols) then
+   line={title=title,wide=wide};gridLines[#gridLines+1]=line
+  end
+  line[#line+1]=entry
+ end
+end
 local function listPage(preferred)
 	local grid=groups[view]~=nil
-	local size=70
+	local size=depth*cols
 	local current=ConsolePortCursor and ConsolePortCursor:GetCurrentNode()
 	local old=current and current.entry and current.entry.item
 	local match,nearest
-	local maxOffset=math.max(1,grid and math.ceil(#rows/10)-6 or lastDashboardOffset())
+	local maxOffset=math.max(1,grid and (#gridLines-depth+1) or lastDashboardOffset())
 	page=math.max(1,math.min(page,maxOffset))
 	if bankScroll then
 		syncingScroll=true
 		bankRange=grid and maxOffset or 1
 		bankScroll:SetShown(bankRange>1)
 		if bankRange>1 then
-			bankScroll:SetVisibleExtentPercentage(7/math.ceil(#rows/10))
+			bankScroll:SetVisibleExtentPercentage(depth/#gridLines)
 			bankScroll:SetPanExtentPercentage(1/(bankRange-1))
 			bankScroll:SetScrollPercentage((page-1)/(bankRange-1),true)
 			local observed=1+math.floor(bankScroll:GetScrollPercentage()*(bankRange-1)+.5)
@@ -394,7 +558,26 @@ local function listPage(preferred)
 		end
 		syncingScroll=false
 	end
-	local first=(page-1)*10
+	local window={}
+ for _,head in ipairs(headers) do head:Hide() end
+ if grid then
+  for line=page,math.min(#gridLines,page+depth-1) do
+   local r=gridLines[line]
+   local slot=line-page
+   if depth==5 and (slot==0 or gridLines[line-1].title~=r.title) then
+    local h=headers[slot+1]
+    if not h then
+     h=text(frame,'GameFontNormalSmall','TOPLEFT',199,-115-64*slot)
+     h:SetWidth(465);h:SetJustifyH('LEFT');headers[slot+1]=h
+    end
+    h:SetText(r.title);h:Show()
+   end
+   for column,entry in ipairs(r) do
+    entry.gridLine,entry.column,entry.wide=line,column,r.wide
+    window[#window+1]=entry
+   end
+  end
+ end
 	if view=='Adventure' then
 		local used,index=0,0
 		for n=page,#lanes do
@@ -451,23 +634,38 @@ local function listPage(preferred)
 		end
 	else for _,b in ipairs(cards) do b:Hide();b.entry=nil end end
 	local shown=0
-	for i=1,math.max(#cells,grid and math.min(size,#rows-first) or 0) do
+	for i=1,math.max(#cells,grid and math.min(size,#window) or 0) do
 		local b=cell(i)
-		local entry=grid and rows[first+i] or nil
+		local entry=grid and window[i] or nil
 		local e=entry and entry.item
 		b.entry=entry;b.cpAdventureAction='Inspect'
+		b.OnSpecialClick=e and plan and not related and not e.command and (view=='Armory' or view=='Recipes' or view=='Plan') and adventureOptions or nil
+		b.OnCancelClick=e and (related or returnTo or view=='Armory' and rows[1] and rows[1].item and rows[1].item.key=='list:Back to '..filter) and adventureBack or nil
 		b:SetShown(e~=nil)
 		if e then
-			local key=e.link or e.id
-			local icon=e.icon or C_Item.GetItemIconByID and C_Item.GetItemIconByID(key)
-			local quality=e.quality or select(3,C_Item.GetItemInfo(key))
+			local stride=depth==7 and 47 or 64
+   local y=-131-(entry.gridLine-page)*stride
+   b:ClearAllPoints()
+   b:SetPoint('TOPLEFT',199+(entry.column-1)*48,y)
+   if entry.wide and not b.description then
+    b.description=text(b,'GameFontHighlight','LEFT',46,0)
+    b.description:SetWidth(397);b.description:SetJustifyH('LEFT')
+   end
+   if b.description then
+    b.description:SetShown(not not entry.wide)
+    if entry.wide then b.description:SetText(entry.label) end
+   end
+   local key=e.link or e.id or e.pattern
+			local icon=e.icon or key and C_Item.GetItemIconByID and C_Item.GetItemIconByID(key)
+			local quality=e.quality or key and select(3,C_Item.GetItemInfo(key))
 			if b.iconID~=icon or not b.painted then SetItemButtonTexture(b,icon or 134400);b.iconID=icon end
 			if b.stack~=e.count or not b.painted then SetItemButtonCount(b,e.count or 1);b.stack=e.count end
 			if b.gridQuality~=quality or b.gridLink~=e.link or not b.painted then SetItemButtonQuality(b,quality,e.link,true);b.gridQuality,b.gridLink=quality,e.link end
 			b.painted=true
-			b.up:SetShown(e.hint~=nil)
+			b.up:SetShown(e.hint~=nil or entry.goal~=nil)
+			if view=='Bank' and not related then b.cpAdventureAction=e.command and e.name or 'Inspect' else b.cpAdventureAction=e.inspectMarket and 'Open' or entry.destination and 'View details' or e.destination and 'Plan route' or e.command and e.name or e.map and 'Open map' or e.day and 'Read chapter' or entry.goal and 'Remove goal' or e.inspect and 'Inspect' or 'Track goal' end
 			shown=shown+1
-			if old and old.bag==e.bag and old.slot==e.slot and old.link==e.link then match=b end
+			if old and (view=='Bank' and old.bag==e.bag and old.slot==e.slot and old.link==e.link or view~='Bank' and (old==e or old.id and old.id==e.id and old.source==e.source)) then match=b end
 			if GameTooltip:IsOwned(b) then tooltip(b) end
 		elseif GameTooltip:IsOwned(b) then GameTooltip:Hide() end
 		if b==current then nearest=cells[math.min(i,shown)] end
@@ -475,7 +673,20 @@ local function listPage(preferred)
 	if old and grid then
 		local target=preferred and cells[math.min(preferred,shown)] or match or nearest or cells[1]
 		if not target or not target:IsShown() then target=filter=='Guild' and sidebar[2] or sidebar[1] end
-		if target~=current then ConsolePortCursor:SetCurrentNode(target,true) end
+		if target and target~=current then
+   ConsolePortCursor:SetCurrentNode(target,true)
+   if ConsolePortCursor:GetCurrentNode()~=target and target:IsShown() and frame:IsShown() and not InCombatLockdown() then
+    -- One fallback for an invalidated cell. Never steal focus from another interface.
+    local got=ConsolePortCursor:GetCurrentNode()
+    if not got or got==current and not current:IsShown() then
+     local fallback=sidebar[1]
+     if fallback and fallback:IsShown() then
+      ConsolePortCursor:SetCurrentNode(fallback,true)
+      check('adventureGrid',ConsolePortCursor:GetCurrentNode()==fallback and 'restored' or 'mismatch',true,ConsolePortCursor:GetCurrentNode()==fallback,'invalidated cell')
+     end
+    end
+   end
+  end
 		log(view:lower(),ConsolePortCursor:GetCurrentNode()==target and 'gridFocusObserved' or 'gridFocusUnverified')
 	end
 	if grid then
@@ -490,6 +701,12 @@ local function listPage(preferred)
 end
 -- Reuse the visible cell at the edge when the next logical row is offscreen.
 function A.NavigateBank(node,direction)
+	if view=='Chronicle' then
+  local ok,value=pcall(A.Chronicle.Navigate,node,direction)
+  if ok then return value end
+  check('diaryView','failed','navigation')
+  return
+ end
 	if access and view=='Adventure' and frame:IsShown() and node and (direction=='UP' or direction=='DOWN') then
 		local step=direction=='DOWN' and 1 or -1
 		local n=node==tabs[1] and 0 or node.lane
@@ -505,29 +722,98 @@ function A.NavigateBank(node,direction)
 		if n>0 then return true end
 	end
 	local i=node and node.cpBankCell
-	if view~='Bank' or not i or cells[i]~=node or not frame:IsShown() then return end
+	if not groups[view] or not i or cells[i]~=node or not frame:IsShown() then return end
 	local step
-	if direction=='UP' and i<=10 and page>1 then step=-1
-	elseif direction=='DOWN' and i>60 and page<math.ceil(#rows/10)-6 then step=1 end
-	if not step then return end
-	page=page+step
-	listPage(i)
-	return true
+	local l=node.entry and node.entry.gridLine
+ if not l then return end
+ if direction=='UP' and l==page and page>1 then step=-1
+ elseif direction=='DOWN' and l==page+depth-1 and l<#gridLines then step=1 end
+ if not step then return end
+ local before=0
+ page=page+step
+ for j=page,l+step-1 do before=before+#gridLines[j] end
+ listPage(before+math.min(node.entry.column,#gridLines[l+step]))
+ return true
 end
 local render
-local function selectCategory(key)
-	if type(key)=='number' and guild then guild.Select(key);key='Guild' end
-	filter=key;page=1;log(view:lower(),'categorySelected',key);render()
+function A.Inspecting() return frame and frame:IsShown() and view=='Plan' and filter=='Item' and not related end
+local function foldKey(title)
+ local inspected=filter=='Item' and plan and plan.Inspected and plan.Inspected()
+ return view..'/'..filter..'/'..(inspected and inspected.id..'/' or '')..(title or '')
 end
-render=function(preferred)
+returnFromGrid=function(source)
+ if not source or returnTo~=source then return end
+ returnTo=source.prior
+ if source.inspected and plan.RestoreInspection then plan.RestoreInspection(source.inspected) end
+ if source.view=='Armory' then plan.Reset(source.filter,source.instance) end
+ if plan and plan.FocusItem then plan.FocusItem(source.compare);plan.Filter(source.facet) end
+ A.Open(source.view,source.filter,source.query,source.page,source.slot)
+ if source.inspected and ConsolePortCursor then
+  local node=ConsolePortCursor:GetCurrentNode()
+  local seen=node and node.entry and node.entry.item
+  check('itemIntelligence',seen and seen.key==source.key and plan.Inspected()==source.inspected and 'restored' or 'unverified',source.slot,node and node.cpBankCell,'linked return / item and row')
+ end
+end
+secondary=function(node,navigate)
+ if not plan or not plan.Related then return end
+ local e=node.entry.item
+ local slot,pos=node.cpBankCell,page
+ local title=node.entry.section
+ local original={key=e.key,inspected=filter=='Item' and plan.Inspected and plan.Inspected(),facet=plan.Filtered and plan.Filtered(),compare=plan.Compared and plan.Compared(),view=view,filter=filter,page=page,query=search:GetText(),slot=slot,prior=returnTo,
+  instance=view=='Armory' and plan.Selection and plan.Selection(filter)}
+ -- Keep navigation state, never retain a button or an expired item callback.
+ local tail=original
+ for i=2,8 do if not tail.prior then break end;tail=tail.prior end
+ tail.prior=nil
+ local function back()
+  related=nil;page=pos;render(slot)
+ end
+ local function open(v,k,term,entry)
+  focusResult=entry
+  related=nil
+  returnTo=original
+  if plan.Filter then plan.Filter(nil) end
+  A.Open(v,k,term,entry and 1,entry and 2)
+ end
+ if navigate then
+  if e.day then
+   open('Chronicle',nil,'')
+   local ok,seen=pcall(A.Chronicle.OpenDay,e.day,function() returnFromGrid(original) end)
+   if not ok or not seen then
+    check('diaryView','incomplete','linked day')
+    returnFromGrid(original)
+   end
+  else node.entry.destination(open) end
+  return
+ end
+ related={item=filter=='Guild' and {guildOnly=true} or e,back=back,open=open,collapse=title and function()
+  folded[foldKey(title)]=true
+  back()
+ end}
+ page=1;render(1)
+end
+local function sectionClosed(title,default)
+ local value=folded[foldKey(title)]
+ return value==true or value==nil and default
+end
+local function selectCategory(key)
+ if plan and plan.FocusItem then plan.FocusItem(nil) end
+ related=nil;returnTo=nil
+	if type(key)=='number' and guild then guild.Select(key);key='Guild' end
+	if plan and view=='Armory' then plan.Reset(key);if plan.Filter and key~='Filters' then plan.Filter(nil) end end
+ filter=key;page=1;if plan and plan.RememberView then plan.RememberView(view,key) end;log(view:lower(),'categorySelected',key);render()
+end
+render=function(preferred,reset)
+ if frame then frame.refresh=nil end
+ if reset then page=1;preferred=1 end
 	if not frame or not frame:IsShown() or InCombatLockdown() then return end
 	local current=access and view=='Adventure' and ConsolePortCursor and ConsolePortCursor:IsShown() and ConsolePortCursor:GetCurrentNode()
 	local old=current and current.entry
 	wipe(rows);wipe(lanes)
-	local grid=view=='Bank'
+	local grid=groups[view]~=nil
 	emptyTitle:SetText('');status:SetText('');status:SetShown(grid);emptyIcon:Hide()
 	for i,b in ipairs(tabs) do selectControl(b,b.label==view);if b.label==view then frame.selectedTab=i end end
-	if CPAPI.JournalReadback then CPAPI.JournalReadback('adventureTabs',tabs,view,frame.selectedTab) end
+	if CPAPI.JournalReadback then CPAPI.JournalReadback('adventureTabs',tabs,view,frame.selectedTab,tabNames) end
 	local list,chosen,mode,snapshot
 	if guild then
 		guild.Inspect(grid and filter=='Guild')
@@ -535,18 +821,23 @@ render=function(preferred)
 	end
 	local focused=guild and ConsolePortCursor and ConsolePortCursor:IsShown() and ConsolePortCursor:GetCurrentNode()
 	for i=1,math.max(#sidebar,grid and (#groups[view]+(list and #list or 0)) or 0) do
-		local tab=list and list[i-2]
+		local tab=list and list[i-#groups[view]]
 		local key=tab and tab.id or grid and groups[view][i]
 		local b=sidebar[i]
 		if not b then
 			b=control(frame,'',nil,156,function(self)selectCategory(self.key)end);sidebar[i]=b
-			b:SetPoint('TOPLEFT',22,-125-(i-1)*31)
+			
 		end
 		b:SetShown(not not key)
+  if key then
+   b:ClearAllPoints()
+   b:SetPoint('TOPLEFT',22,(#groups[view]>3 and -115 or -125)-(i-1)*(view=='Plan' and 28 or 31))
+  end
 		if key then
+			if not tab then b:SetEnabled(true);b:SetAlpha(1) end
 			b.key=key
 			b.label=tab and (tab.view and tab.name or tab.name..(tab.view==false and ' locked' or ' pending')) or labels[key] or key
-			b.cpAdventureAction=b.label;b.caption:SetText(b.label);b.pic:SetTexture(tab and tab.icon or art[key] or art.Guild)
+			b.cpAdventureAction=b.label;b.caption:SetText(b.label);b.pic:SetTexture(tab and tab.icon or art[key] or art[view] or art.Guild)
 			if tab then
 				b.caption:SetWidth(118);b.caption:SetJustifyH('LEFT');b.caption:SetMaxLines(1)
 				b:SetEnabled(not not tab.view);b:SetAlpha(tab.view and 1 or .6)
@@ -557,15 +848,85 @@ render=function(preferred)
 	end
 	search:SetShown(grid);placeholder:SetShown(grid and search:GetText()=='')
 	heading:SetText(view=='Bank' and 'Bank   -   Read-only' or '')
-	if view=='Adventure' then adventure();layoutDashboard()
+	if related and grid then
+  heading:SetText('Related information')
+  local ok=pcall(plan.Related,related.item,rows,related.back,related.open,related.collapse,related.skill,function(n)
+   if related then related.skill=n;render(1) end
+  end)
+  if not ok then
+   check('adventureGrid','failed',view,filter,'related projection')
+   local go=related.back;related=nil;go();return
+  end
+ elseif view=='Adventure' then adventure();layoutDashboard()
+	elseif grid and view~='Bank' and plan then
+		heading:SetText(view..'   /   '..filter)
+		local started=debugprofilestop and debugprofilestop()
+  local ok,summary=pcall(plan.Rows,view,filter,matches,rows,render,search:GetText(),sectionClosed)
+  if started then
+   local cost=math.max(0,debugprofilestop()-started)
+   -- Back off passive refresh for a heavy view. Active navigation and bank reads always run immediately.
+   frame.projectDelay=cost>=4 and math.min(.12,cost*.005) or nil
+   if cost>=16 and not frame.costReported then
+    frame.costReported=true;log('adventurePlan','slowProjection',view..' / '..filter..' / '..math.floor(cost)..' ms')
+   end
+  end
+		if not ok then
+			wipe(rows);status:SetText('Source unavailable')
+			check('adventurePlan','failed',view,filter,tostring(summary):sub(1,120))
+		else
+			status:SetText(summary or '')
+			check('adventurePlan','projected',view,#rows,filter)
+		end
 	elseif view=='Bank' then
 		bank(mode,snapshot)
-		if CPAPI.IsCamelotVersion then
+		if guild then
 			local ok=sidebar[1].key=='Personal' and sidebar[2].key=='Guild' and sidebar[2]:IsShown()
-			check('guildOptions',ok and 'observed' or 'mismatch',2,#groups.Bank,'Personal and Guild')
+			check('guildOptions',ok and 'observed' or 'mismatch',2,#groups.Bank,CPAPI.IsRetailVersion and 'Retail Personal and Guild' or 'Forever Personal and Guild')
 		end
 	end
-	if grid and #rows==0 then
+	if grid and not related then
+  if focusResult then
+   local t=focusResult;focusResult=nil
+   for i,r in ipairs(rows) do
+    local x=r.item
+    if (t.bag and t.bag==x.bag and t.slot==x.slot and t.link==x.link) or
+      (not t.bag and (t==x or t.key and t.key==x.key or (t.id or t.quest or t.recipe) and t.id==x.id and t.recipe==x.recipe and t.quest==x.quest and t.source==x.source and t.difficulty==x.difficulty)) then
+     table.remove(rows,i);table.insert(rows,1,r)
+     folded[foldKey(r.section)]=false
+     check('adventurePlan','observed',view,filter,'matched destination')
+     break
+    end
+   end
+  end
+  if next(folded) or filter=='Current' then
+   local cursor,closed,sizes=1,{},{}
+  for _,entry in ipairs(rows) do
+   local name=entry.section or ''
+   sizes[name]=(sizes[name] or 0)+(entry.item.groupSize or 1)
+  end
+   for i=1,#rows do
+    local entry=rows[i]
+    local key=foldKey(entry.section)
+    if folded[key]==nil and entry.collapsed then folded[key]=true end
+    if not folded[key] or view~='Bank' and sizes[entry.section or '']==1 then rows[cursor]=entry;cursor=cursor+1
+    elseif not closed[key] then
+     closed[key]=true
+     local label='Expand • '..(entry.section or filter)
+     local function expand() folded[key]=false;render() end
+     rows[cursor]={item={key=key,name=label,command=expand,inspect=true,icon=132092},section=entry.section,
+      label=label,fn=expand,sort=key};cursor=cursor+1
+    end
+   end
+   for i=#rows,cursor,-1 do rows[i]=nil end
+  end
+  if returnTo then
+   local source=returnTo
+   local function go() returnFromGrid(source) end
+   table.insert(rows,1,{item={key='back',name='Back to '..source.view,command=go,inspect=true,icon=132092},
+    label='Back to '..source.view,section='Return',fn=go,sort='back'})
+  end
+ end
+ if grid and #rows==0 then
 		if (emptyTitle:GetText() or '')=='' then emptyTitle:SetText('No matching items') end
 		emptyIcon:SetTexture(art[view]);emptyIcon:Show()
 	end
@@ -579,9 +940,21 @@ render=function(preferred)
 			visibleLane(target)
 		end
 	end
-	listPage()
+	arrange()
+ listPage(grid and type(preferred)=='number' and preferred or nil)
+ if plan and plan.Visible and frame:IsShown() and not related then plan.Visible(view,filter,#rows) end
+	local diaryRows
+	if A.Chronicle then
+  local ok,value=pcall(A.Chronicle.Show,view=='Chronicle',frame,control,selectControl,tabs[3])
+  if ok then diaryRows=value
+  else
+   check('diaryView','failed',view,nil,'reader projection')
+   if view=='Chronicle' then emptyTitle:SetText('Chronicle unavailable');emptyTitle:Show() end
+  end
+ end
 	if target and current and old and old.access then focusLane(target,preferred~=nil) end
-	log(view:lower(),'displayed',#rows)
+	if view=='Chronicle' then log('chronicle',diaryRows and 'displayed' or 'dataUnverified',diaryRows)
+	else log(view:lower(),'displayed',#rows) end
 end
 function A.ToggleAccess(button)
 	if not access or InCombatLockdown() or view~='Adventure' or not button:IsVisible() then return end
@@ -594,16 +967,38 @@ function A.ToggleAccess(button)
 	check('accessExpand',n and open==(want==id) and 'observed' or 'mismatch',id,open,'detail lanes')
 end
 local function schedule()
-	if not frame.refresh then
-		frame.refresh=true
-		C_Timer.After(0,function()frame.refresh=nil;render()end)
-	end
+ if frame.refresh then return end
+ local generation=revision
+ local ticket={}
+ frame.refresh=ticket
+ C_Timer.After(frame.projectDelay or 0,function()
+  if frame.refresh~=ticket then return end
+  frame.refresh=nil
+  if generation==revision and frame:IsShown() then render() end
+ end)
+end
+function A.QuoteChanged()
+ if A.Inspecting() then schedule() end
 end
 local function questChanged(id)
 	if frame and frame:IsShown() and view=='Adventure' and access then access.Invalidate(id);schedule() end
 end
+function A.HistoryReady()
+ if frame and frame:IsShown() and view=='Plan' and (filter=='Companions' or filter=='Search') then schedule() end
+end
 function A.Changed(which)
-	if frame and frame:IsShown() and view==which then render() end
+	if frame and frame:IsShown() and view==which then
+  if frame.projectDelay then schedule() else render() end
+ end
+end
+local resettingSearch
+local function fitPanel()
+	local scale=math.min(1,UIParent:GetWidth()/768,UIParent:GetHeight()/512)
+	frame:SetScale(scale)
+	if frame.GetScale then
+		local seen=CPAPI.Scrub(frame:GetScale())
+		check('adventureFit',not seen and 'unverified' or math.abs(scale-seen)<.001 and 'observed' or 'mismatch',scale,seen,view)
+	end
 end
 local function setup()
 	frame=CreateFrame('Frame','ConsolePortAdventurePanel',UIParent,'BasicFrameTemplateWithInset')
@@ -614,8 +1009,8 @@ local function setup()
 	heading=text(frame,'GameFontNormalLarge','TOPLEFT',22,-78)
 	status=text(frame,'GameFontHighlightSmall','BOTTOM',0,15)
 	emptyTitle=text(frame,'GameFontNormalLarge','CENTER',82,-28);emptyIcon=texture(frame,nil,42,'CENTER',82,18)
-	for i,label in ipairs({'Adventure','Bank'}) do
-		local b=control(frame,label,art[label],157,function() A.Open(label) end);tabs[i]=b;b:SetPoint('TOPLEFT',22+(i-1)*170,-31)
+	for i,label in ipairs(tabNames) do
+		local b=control(frame,label,art[label],plan and 98 or 157,function() A.Open(label) end);tabs[i]=b;b:SetPoint('TOPLEFT',18+(i-1)*(plan and 101 or 170),-31)
 	end
 	frame.Tabs=tabs
 	frame.NavigateBank=A.NavigateBank
@@ -623,39 +1018,47 @@ local function setup()
 	bankScroll:SetPoint('TOPRIGHT',-18,-131);bankScroll:SetPoint('BOTTOMRIGHT',-18,38)
 	bankScroll:Hide()
 	bankScroll:RegisterCallback(ScrollBarMixin.Event.OnScroll,function(_,value)
-		if syncingScroll or view~='Bank' or not bankRange or bankRange<=1 then return end
+		if syncingScroll or not groups[view] or not bankRange or bankRange<=1 then return end
 		local nextPage=1+math.floor(value*(bankRange-1)+.5)
 		if nextPage~=page then page=nextPage;listPage() end
 	end,frame)
 	search=CreateFrame('EditBox',nil,frame,'InputBoxTemplate');search:SetAutoFocus(false);search:SetSize(185,23);search:SetPoint('TOPRIGHT',-53,-77)
 	search.cpAdventureAction='Search';texture(search,'Interface\\Common\\UI-Searchbox-Icon',16,'LEFT',-21,0)
 	placeholder=text(search,'GameFontDisableSmall','LEFT',4,0);placeholder:SetText('Search items')
-	search:SetScript('OnTextChanged',function() page=1;if frame:IsShown() then log('search','filterChanged');render() end end)
+	search:SetScript('OnTextChanged',function() page=1;if not resettingSearch and frame:IsShown() then if view=='Plan' and filter=='Search' and plan and plan.Invalidate then plan.Invalidate('query') end;log('search','filterChanged');if view=='Bank' then render() else schedule() end end end)
 	search:SetScript('OnEscapePressed',search.ClearFocus)
 	for i,delta in ipairs({-1,1}) do
 		local b=control(frame,delta<0 and 'Scroll up' or 'Scroll down','Interface\\ChatFrame\\UI-ChatIcon-Scroll'..(delta<0 and 'Up' or 'Down')..'-Up',29,function() page=page+delta;listPage() end,true)
 		b:SetPoint('RIGHT',-10,delta<0 and 30 or -30);arrows[i]=b
 	end
 	frame:EnableMouseWheel(true)
-	frame:SetScript('OnMouseWheel',function(_,delta) page=page+(delta<0 and 1 or -1);listPage() end)
+	frame:SetScript('OnMouseWheel',function(_,delta) if view=='Chronicle' then
+  if not pcall(A.Chronicle.Scroll,delta) then check('diaryView','failed','scroll') end
+  return
+ end;page=page+(delta<0 and 1 or -1);listPage() end)
 	frame:SetScript('OnHide',function(self)
 		syncLauncher()
 		if pulse then
 			releasePulse()
 			check('accessPulse',pulse:IsShown() and 'mismatch' or 'restored',false,pulse:IsShown(),'panel closed')
 		end
-		if guild then
-			guild.Inspect(false)
-			if filter=='Guild' then
-				for _,b in ipairs(cells) do
-					if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
-					b.entry=nil;b:Hide()
+		if guild then guild.Inspect(false) end
+  if plan and plan.Invalidate then plan.Invalidate();plan.FocusItem(nil);plan.Filter(nil) end
+  rememberGrid();wipe(gridLines);related=nil;returnTo=nil;revision=revision+1;frame.refresh=nil;frame.projectDelay=nil;frame.costReported=nil;wipe(folded)
+		if groups[view] then
+			local held=false
+			for _,b in ipairs(cells) do
+				if GameTooltip:IsOwned(b) then
+					GameTooltip:Hide()
+					held=held or GameTooltip:IsOwned(b)
 				end
-				wipe(rows)
-				check('guildView','restored',0,#rows,'panel closed')
+				b.entry=nil;b:Hide()
 			end
+			wipe(rows)
+			check(filter=='Guild' and 'guildView' or 'bankView',held and 'mismatch' or 'restored',0,#rows,held and 'tooltip still owned' or 'panel closed')
 		end
 		if access then access.Close() end
+		if A.Chronicle and not pcall(A.Chronicle.Show,false) then check('diaryView','failed','close') end
 		self:UnregisterAllEvents();search:ClearFocus();log(view:lower(),'closed')
 		if source and not source:IsForbidden() and not InCombatLockdown() and CPAPI.Scrub(source:IsVisible()) and ConsolePortCursor then
 			ConsolePortCursor:SetCurrentNode(source,true)
@@ -664,34 +1067,78 @@ local function setup()
 		source=nil
 	end)
 	frame:SetScript('OnEvent',function(_,event,id)
+  if event=='MODIFIER_STATE_CHANGED' then
+   if id=='LSHIFT' or id=='RSHIFT' or id=='SHIFT' then
+    local b=GameTooltip:GetOwner()
+    if b and not b:IsForbidden() and b.cpBankCell and cells[b.cpBankCell]==b then armoryCompare(b) end
+   end
+   return
+  end
 		if event=='PLAYER_REGEN_DISABLED' then frame:Hide()
-		elseif not access or view~='Adventure' or access.Event(event,id) then schedule() end
+  elseif event=='UNIT_AURA' then schedule()
+		elseif event=='DISPLAY_SIZE_CHANGED' or event=='UI_SCALE_CHANGED' then fitPanel()
+		elseif not access or view~='Adventure' or access.Event(event,id) then
+   if plan and plan.Invalidate and (event=='ITEM_DATA_LOAD_RESULT' or event=='QUEST_LOG_UPDATE' or event=='MAJOR_FACTION_RENOWN_LEVEL_CHANGED') then plan.Invalidate(event) end
+   schedule() end
 	end)
 	ConsolePort:AddInterfaceCursorFrame(frame)
 end
-local events={Bank={'ITEM_DATA_LOAD_RESULT'},Adventure={'ITEM_DATA_LOAD_RESULT','WEEKLY_REWARDS_UPDATE','WEEKLY_REWARDS_ITEM_CHANGED','QUEST_LOG_UPDATE','GOSSIP_SHOW','GOSSIP_CLOSED'}}
-function A.Open(which,group)
+local events={Armory={'MODIFIER_STATE_CHANGED','SKILL_LINES_CHANGED','ENCOUNTER_END','ENCOUNTER_LOOT_RECEIVED','EJ_LOOT_DATA_RECIEVED','ITEM_DATA_LOAD_RESULT','PLAYER_LEVEL_UP'},
+ Recipes={'SKILL_LINES_CHANGED','NEW_RECIPE_LEARNED','ITEM_DATA_LOAD_RESULT'},Reputation={'UPDATE_FACTION','MERCHANT_SHOW','ITEM_DATA_LOAD_RESULT','MAJOR_FACTION_RENOWN_LEVEL_CHANGED'},
+ Plan={'SKILL_LINES_CHANGED','MERCHANT_SHOW','TRADE_SKILL_LIST_UPDATE','NEW_RECIPE_LEARNED','ENCOUNTER_LOOT_RECEIVED','EJ_LOOT_DATA_RECIEVED','EJ_DIFFICULTY_UPDATE','MAJOR_FACTION_RENOWN_LEVEL_CHANGED','ZONE_CHANGED_NEW_AREA','ENCOUNTER_END','BAG_UPDATE_DELAYED','QUEST_LOG_UPDATE','ITEM_DATA_LOAD_RESULT','PLAYER_EQUIPMENT_CHANGED','UPDATE_FACTION'},Bank={'ITEM_DATA_LOAD_RESULT'},Adventure={'ITEM_DATA_LOAD_RESULT','WEEKLY_REWARDS_UPDATE','WEEKLY_REWARDS_ITEM_CHANGED','QUEST_LOG_UPDATE','GOSSIP_SHOW','GOSSIP_CLOSED'}}
+if CPAPI.IsRetailVersion and C_LootJournal then table.insert(events.Armory,'LOOT_JOURNAL_ITEM_UPDATE') end
+function A.Open(which,group,query,restorePage,restoreSlot)
 	if InCombatLockdown() then log('adventure','combatRestricted',which);return end
 	if not frame then setup() end
 	if which=='Bank' then groups.Bank=bankGroups();if group and not tContains(groups.Bank,group) then log('bank','storageUnavailable',group);group=nil end end
 	local opening=not frame:IsShown()
+ revision=revision+1;frame.refresh=nil;frame.projectDelay=nil;frame.costReported=nil
+ if query==nil then returnTo=nil;if plan and plan.FocusItem then plan.FocusItem(nil) end end
+ if related then related=nil elseif not opening and query==nil then rememberGrid() end
+ -- Route old Atlas links to the first live Plan page.
+ if which=='Plan' and group=='Atlas' then group='Goals' end
+ local last=memory[which]
+ if last and not group and groups[which] and tContains(groups[which],last.filter) then group=last.filter end
 	if opening then source=ConsolePortCursor and ConsolePortCursor:GetCurrentNode() end
-	view=which=='Bank' and 'Bank' or 'Adventure';page=1;filter=group or (groups[view] and groups[view][1]) or 'All'
-	frame:UnregisterAllEvents();frame:RegisterEvent('PLAYER_REGEN_DISABLED')
-	for _,event in ipairs(events[view] or {}) do if CPAPI.IsEventValid(event) then frame:RegisterEvent(event) end end
+	view=groups[which] and which or which=='Chronicle' and A.Chronicle and 'Chronicle' or 'Adventure';page=1;filter=group or (groups[view] and groups[view][1]) or 'All'
+	if view=='Recipes' and plan and plan.PrimeRecipes then plan.PrimeRecipes() end
+	if restorePage then page=restorePage elseif query==nil and last and filter==last.filter then page=last.page or 1 end
+ frame:UnregisterAllEvents();frame:RegisterEvent('PLAYER_REGEN_DISABLED')
+	if view~='Chronicle' then
+		if CPAPI.IsEventValid('DISPLAY_SIZE_CHANGED') then frame:RegisterEvent('DISPLAY_SIZE_CHANGED') end
+		if CPAPI.IsEventValid('UI_SCALE_CHANGED') then frame:RegisterEvent('UI_SCALE_CHANGED') end
+	end
+	for _,event in ipairs(events[view] or groups[view] and events.Bank or {}) do if CPAPI.IsEventValid(event) then frame:RegisterEvent(event) end end
 	if access then
 		if view=='Adventure' then
 			access.Open(questChanged)
 			for _,event in ipairs(access.events) do if CPAPI.IsEventValid(event) then frame:RegisterEvent(event) end end
 		else access.Close() end
 	end
-	if launcher then launcher:Hide() end
-	log('navigation','tabSelected',view)
-	frame:SetScale(math.min(1,UIParent:GetWidth()/768,UIParent:GetHeight()/512))
-	frame:Show();if search:GetText()~='' then search:SetText('') end
-	render()
+	if view=='Adventure' and plan and plan.Buffs and frame.RegisterUnitEvent then frame:RegisterUnitEvent('UNIT_AURA','player') end
+ if launcher then launcher:Hide() end
+ log('navigation','tabSelected',view)
+	fitPanel()
+	search:ClearFocus()
+	if search:GetText()~='' then
+		resettingSearch=true
+		search:SetText('')
+		resettingSearch=nil
+		local cleared=search:GetText()=='' and not (search.HasFocus and search:HasFocus())
+		check('bankFilter',not cleared and 'mismatch' or search.HasFocus and 'restored' or 'unverified',true,cleared,'tab change')
+	end
+	if query and query~='' then resettingSearch=true;search:SetText(query);resettingSearch=nil end
+ if restorePage and filter=='Item' then page=restorePage end
+ if plan and plan.RememberView then plan.RememberView(view,filter) end
+ frame:Show()
+ render(restoreSlot)
 	if ConsolePortCursor and ConsolePortCursor:IsShown() then
-		for _,b in ipairs(tabs) do if b.label==view then ConsolePortCursor:SetCurrentNode(b,true);log('navigation',ConsolePortCursor:GetCurrentNode()==b and 'tabFocused' or 'focusUnverified',view);break end end
+		for _,b in ipairs(tabs) do if b.label==view then
+    local cell=last and last.index and cells[last.index]
+    local focus=cell and cell:IsShown() and cell.entry and (cell.entry.sort or cell.entry.item.link)==last.key and cell or b
+    if restoreSlot and cells[restoreSlot] and cells[restoreSlot]:IsShown() then focus=cells[restoreSlot] end
+   ConsolePortCursor:SetCurrentNode(focus,true);log('navigation',ConsolePortCursor:GetCurrentNode()==focus and 'tabFocused' or 'focusUnverified',view);break end end
+		if view=='Chronicle' and A.Chronicle.Focus and not pcall(A.Chronicle.Focus) then check('diaryView','failed','focus') end
 	end
 end
 CPAPI.OpenAdventure=A.Open

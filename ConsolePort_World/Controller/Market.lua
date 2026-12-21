@@ -32,6 +32,13 @@ local function homePartition()
 		if key ~= partition() then return key end
 	end
 end
+-- Read the same market as the scanner. Do not mix in purchase or quote history.
+function env:AuctionArchiveScope()
+	return partition(), region()
+end
+local function changed(kind)
+	if env.AuctionArchiveChanged then pcall(env.AuctionArchiveChanged,kind) end
+end
 local function snapshot()
 	return ConsolePortMarketCache and ConsolePortMarketCache[partition()]
 end
@@ -40,12 +47,47 @@ local function itemString(link)
 	return type(link) == 'string' and (link:match('|H(item:[^|]+)|h') or link:match('^(item:[%d:%-]+)$'))
 end
 
+-- Retail auction results also carry specific battlepet links. These six
+-- fields are the stats Blizzard unpacks for the individual pet tooltip.
+-- A cage price, creature model or species alone cannot price this variant.
+local cage=CPAPI.IsRetailVersion and 82800
+local function petKey(link)
+	if type(link)~='string' then return end
+	local payload=link:match('|H(battlepet:[^|]+)|h') or link:match('^(battlepet:[^|]+)$')
+	if not payload then return end
+	local species,level,quality,hp,power,speed=(payload..':'):match('^battlepet:(%d+):(%d+):(%d+):(%d+):(%d+):(%d+):')
+	if not species or tonumber(species)<1 or tonumber(level)<1 or tonumber(hp)<1 then return end
+	return table.concat({'battlepet',species,level,quality,hp,power,speed},':')
+end
+
 -- Exclude link fields describing the viewer, not the auctioned item.
 local function variant(link)
 	local key = itemString(link)
-	if not key then return end
+	if not key then return cage and petKey(link) or nil end
+	local original=key
 	key = key:gsub('^(([^:]*:)[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:)[^:]*:[^:]*:[^:]*:', '%1:::')
-	return key:gsub(':+$', '')
+	return (key:gsub(':+$', '')),original
+end
+
+local function identityOf(id,exact,payload)
+	local identity=exact
+	if payload then
+		-- A bare ID needs no separate variant index. Retain the native
+		-- upgrade and bonus fields even when the quote key elides them.
+		if not payload:find(':',6,true) then identity=id
+		else
+			payload=payload:gsub('^(item:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:)[^:]*:[^:]*:', '%1::')
+			identity=payload:gsub(':+$','')
+		end
+	end
+	return identity
+end
+function env.AuctionIdentity(id,link)
+	if not link then return id end
+	local exact,payload=variant(link)
+	if not payload or tonumber(payload:match('^item:(%d+)'))~=id then return end
+	local k=identityOf(id,exact,payload)
+	return k=='item:'..id and id or k
 end
 
 local function previousPrice(saved, key, itemID)
@@ -75,6 +117,17 @@ end
 function env:GetMarketEstimate(itemID, link)
 	local saved = ConsolePortMarketCache
 	if not saved then return end
+	if cage and itemID==cage and not itemString(link) then
+		local key=petKey(link)
+		if not key then return end
+		local current,home=partition(),homePartition()
+		local cache=saved[current]
+		if not (cache and cache.variants and cache.variants[key]) then cache=home and saved[home] end
+		if cache and cache.variants and cache.variants[key] then return cache.variants[key],cache.time end
+		local purchase=getPurchase(saved,current,itemID,key) or home and getPurchase(saved,home,itemID,key)
+		if purchase and purchase.variant==key then return purchase.price,purchase.time,false,true end
+		return
+	end
 	local regional = saved['commodity/' .. region()]
 	local commodity = regional and (regional[itemID] or regional[tostring(itemID)])
 	if commodity then return commodity.price, commodity.time end
@@ -213,6 +266,7 @@ local function receiveBrowse(results)
 	local count = 0
 	for id, price in pairs(observed) do prices[id] = {price = price, time = now}; count = count + 1 end
 	ConsolePortMarketCache[key] = prices
+	if count>0 then changed("browse") end
 	if browseFallback and count > 0 then
 		browseFallback = nil
 		report(('Full scan unavailable. Cached browse prices for %d items.'):format(count))
@@ -459,11 +513,20 @@ scan=function()
 	job.slices,job.work,job.peak,job.slowest,job.adjustments=0,0,0,0,0
 	job.reads,job.links,job.loads,job.hits,job.waited=0,0,0,0,0
 	local prices, variants, commodities, classified, items = {}, {}, {}, {}, 0
+	-- Only successful priced rows reach these aggregates, after any metadata retry.
+	local lots, units, regional = {}, {}, {}
+	local history=env.AHHistory
+	local sample,identities,market={}, {},history and history.scope()
 	local cursor, pending, requested, limit = 0, {}, {}, 512
 	local retry, rounds, notified, expired, final, before = nil, 0
 	local pool, loaded, links, linkIDs, cached = {}, {}, {}, {}, 0
 	local first, last = {}, {}
 	local check, signature, variantIDs, serial = nil, 0, {}, 0
+	local extended,variantGap,petRows
+	local function evidence(row,phase,detail)
+		note('marketRecord',phase,row.index,row.id,(row.reason or 'row')..' / '..(row.kind or 'metadata')
+			..' / reads '..row.reads..' / '..detail)
+	end
 	-- Exact raw links only. The same item can have many sale variants.
 	local function getVariant(index,id)
 		job.field = 'GetReplicateItemLink'
@@ -471,16 +534,26 @@ scan=function()
 		local raw=api.GetReplicateItemLink(index)
 		if raw and linkIDs[raw]==id then
 			job.hits=job.hits+1
-			return links[raw]
+			return links[raw],identities[raw]
 		end
-		local exact=variant(raw)
-		if not exact then return end
-		if tonumber(exact:match('^item:(%d+)'))~=id then return false end
+		local exact,payload=variant(raw)
+		if not exact then
+			if cage then
+				variantGap=not raw and 'nil link' or raw=='' and 'empty link'
+					or type(raw)~='string' and 'invalid type'
+					or (raw:match('|H([%a]+):') or raw:match('^([%a]+):') or 'invalid link'):sub(1,20)
+			end
+			return
+		end
+		if cage and exact:sub(1,10)=='battlepet:' then
+			if id~=cage then return false end
+		elseif tonumber(exact:match('^item:(%d+)'))~=id then return false end
+		local identity=history and identityOf(id,exact,payload) or exact
 		if cached<8192 then
-			links[raw],linkIDs[raw]=exact,id
+			links[raw],linkIDs[raw],identities[raw]=exact,id,identity
 			cached=cached+1
 		end
-		return exact
+		return exact,identity
 	end
 	-- Compact order-independent check of resolved positions. Recovery can
 	-- finish out of order. An interrupted prefix is re-read without adding
@@ -501,6 +574,7 @@ scan=function()
 			row=pool[#pool] or {}
 			if #pool>0 then pool[#pool]=nil end
 			row.index,row.id,row.quantity,row.buyout=index,id,quantity,buyout
+			if cage then row.kind,row.reads=nil,1 end
 			job.since=job.since or GetTime()
 			pending[#pending+1] = row
 			job.deferred = job.deferred + 1
@@ -512,6 +586,13 @@ scan=function()
 			end
 		end
 		row.reason = reason
+		if cage and reason=='missing variant' then
+			row.kind=variantGap
+			if not job.firstVariant then
+				job.firstVariant=index
+				evidence(row,'pending','deferred')
+			end
+		end
 		if id and not requested[id] then
 			requested[id] = true
 			if not loaded[id] and C_Item and C_Item.IsItemDataCachedByID and C_Item.RequestLoadItemDataByID then
@@ -534,6 +615,7 @@ scan=function()
 		if id == 0 then id = nil end
 		if quantity == 0 then quantity = nil end
 		if row then
+			if cage then row.reads=row.reads+1 end
 			if (row.id and id and row.id~=id) or (row.quantity and quantity and row.quantity~=quantity)
 				or (row.buyout and buyout and row.buyout~=buyout) then return 'replacement event' end
 			row.id, row.quantity, row.buyout = row.id or id, row.quantity or quantity, row.buyout or buyout
@@ -541,7 +623,7 @@ scan=function()
 		local missing = not id and 'itemID' or not quantity and 'quantity' or not buyout and 'buyout'
 			or complete==false and 'hasAllInfo=false'
 		if missing then return defer(index,id,quantity,buyout,missing,row) end
-		local exact
+		local exact,identity
 		if buyout > 0 then
 			local price = math.ceil(buyout / quantity)
 			if classified[id] == nil then
@@ -562,19 +644,27 @@ scan=function()
 				if not entry then commodities[id]={price=price}
 				elseif entry.price>price then entry.price=price end
 			else
-				exact=getVariant(index,id)
+				exact,identity=getVariant(index,id)
 				if exact==false then return 'variant mismatch' end
 				if not exact then return defer(index,id,quantity,buyout,'missing variant',row) end
 				if not variantIDs[exact] then serial=serial+1;variantIDs[exact]=serial end
-				minimum(prices, id, price)
+				if id==cage and exact:sub(1,10)=='battlepet:' then
+					petRows=(petRows or 0)+1
+				else minimum(prices, id, price) end
 				minimum(variants, exact, price)
 			end
+			local key = id==cage and exact and exact:sub(1,10)=='battlepet:' and exact or id
+			if history and market then history.add(sample,key,identity,quantity,buyout,price) end
+			minimum(lots,key,buyout)
+			units[key]=(units[key] or 0)+quantity
+			if classified[id] then minimum(regional,id,price) end
 		end
 		signature=(signature+contribution(index,id,quantity,buyout,exact))%2147483647
 		local a=first.index and last or first
 		a.index,a.id,a.quantity,a.buyout,a.exact=index,id,quantity,buyout,exact
 		job.offset = job.offset + 1
 		if row then
+			if cage and row.index==job.firstVariant then evidence(row,'observed','resolved') end
 			pool[#pool+1]=row
 			pending[retry] = pending[#pending]
 			pending[#pending] = nil
@@ -677,7 +767,11 @@ scan=function()
 	end
 	local function abort(reason)
 		stage(job,'incomplete',reason)
-		return fail(job,'Auction data incomplete ('..reason..').',reason)
+		local why=reason
+		if cage and reason=='incomplete row' and pending[1] then
+			why=reason..' '..job.index..', '..job.field..(pending[1].kind and ' / '..pending[1].kind or '')
+		end
+		return fail(job,'Auction data incomplete ('..why..').',reason)
 	end
 
 	local function step()
@@ -735,7 +829,17 @@ scan=function()
 				expired,final,rounds=nil,nil,0
 				return pause(job,'metadata unavailable while closed')
 			end
+			-- A cold key may consume almost the whole wait before a missing
+			-- link is first visible. One final Retail link window per scan.
+			-- Never issue another query or synthesize the missing attributes.
+			if final and cage and not extended and pending[1].reason=='missing variant' then
+				extended='waiting'
+				evidence(pending[1],'pending','link grace')
+				stopTimer(job,'deadline')
+				expired,final,notified,rounds=nil,nil,nil,3
+			end
 			if final then
+				if cage then evidence(pending[1],'incomplete','deadline / prices retained') end
 				job.index, job.field = pending[1].index, pending[1].reason
 				job.rejected = #pending
 				return abort('incomplete row')
@@ -750,7 +854,7 @@ scan=function()
 			end
 			job.resume = resume
 			if not job.deadline then
-				job.deadline = C_Timer.NewTimer(30,function()
+				job.deadline = C_Timer.NewTimer(extended=='waiting' and 10 or 30,function()
 					expired = true
 					if job.resume and not job.paused then job.resume() end
 				end)
@@ -759,6 +863,7 @@ scan=function()
 			return
 		end
 		if retry then
+			if extended=='waiting' then extended='used' end
 			if job.since then job.waited=job.waited+GetTime()-job.since;job.since=nil end
 			if job.deadline then job.deadline:Cancel(); job.deadline = nil end
 			wipe(requested)
@@ -778,6 +883,7 @@ scan=function()
 			fail(job, 'No priced auctions were received.','unpriced')
 			return requestBrowse()
 		end
+		if petRows then note('marketPets','observed',count,petRows,'specific stat variants') end
 		local commitStart=debugprofilestop and debugprofilestop()
 		local valid,why=pcall(sameList)
 		if not valid or why then
@@ -789,6 +895,9 @@ scan=function()
 		local previous = old and old.prices
 		local replacement = {
 			time = GetServerTime(), prices = prices, variants = variants, count = items,
+		-- The regional quote cache can change independently after this commit.
+		lots=lots, units=units, regional=regional, archiveScope=job.partition,
+		archiveClient=CPAPI.IsRetailVersion and 'retail' or 'forever', archiveMarket=market,
 			previousPrices = previous, previousTime = old and old.time,
 		}
 		if next(commodities) then
@@ -812,6 +921,8 @@ scan=function()
 		if commitMS then job.work=job.work+commitMS end
 		note('marketCommit','confirmed',items,commitMS and math.floor(commitMS*1000),'cache readback / commit us')
 		release(job,'confirmed','validated snapshot read back')
+		if history and not pcall(history.commit,sample,replacement,old,market) then note('ahHistory','failed',nil,nil,'commit rejected') end
+		changed('scan')
 		stage(job,'snapshot stored',items)
 		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('market','rows processed',count,items) end
 		report(('Scan complete. %s market prices cached from %s auctions in %ds.'):format(formatCount(items),formatCount(count),GetTime()-job.sent))
@@ -847,95 +958,521 @@ end
 -- Forever's sell frame updates once per money field, before SetSearchResultPrice.
 -- CalculateCommodityDeposit is nullable. Neither the money display nor the
 -- native button refresh accepts nil. StartPost also asks the live form again.
-local sell,waiting,hiddenMoney,priorPrice
+local sell,waiting,hiddenMoney,priorPrice,currentForm
 local function saleNote(key,phase,want,seen,detail)
-	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint(key,phase,want,seen,detail) end
+	if CPAPI.JournalCheckpoint then pcall(CPAPI.JournalCheckpoint,key,phase,want,seen,detail) end
 end
-local function clearWait()
-	if hiddenMoney then hiddenMoney:Show();hiddenMoney=nil end
-	if waiting then
-		waiting=nil
-		syncEvents()
-	end
+-- A click, a post call, and a native creation receipt are different edges.
+-- Blizzard owns all submissions, confirmation, clearing and multi-sell.
+local attempt, serial, watch = nil,0,{}
+local function safeListing(fn,...)
+ local ok=pcall(fn,...)
+ if not ok then saleNote('listingObserver','failed',serial,nil,'native evidence unreadable') end
 end
-local function cancelSale()
-	if waiting then saleNote('auctionReadiness','cancelled',waiting.id,nil,'sell form closed or replaced') end
-	clearWait()
-	priorPrice=nil
+local function readNumber(fn,...)
+ if not fn then return end
+ local ok,v=pcall(fn,...)
+ if ok then
+  v=CPAPI.Scrub(v)
+  if type(v)=='number' then return v end
+ end
 end
-local function refreshSale(event,id)
-	if not waiting or not open or not sell:IsShown() or id~=waiting.id then return end
-	local item=sell:GetItem()
-	if item~=waiting.item or not item:IsValid() or C_Item.GetItemID(item)~=id then return cancelSale() end
-	-- Read the live form again. No stored prices, quantities or durations are reapplied.
-	waiting.event=event
-	sell:UpdatePostState()
+local function record(a,phase)
+ local e=a.e
+ e.stage=phase
+ if CPAPI.JournalAuctionSnapshot and not pcall(CPAPI.JournalAuctionSnapshot,a.serial,a.form.PostButton,e) then
+  saleNote('listingObserver','failed',a.serial,nil,'sale snapshot unavailable')
+ end
 end
-local function observeSell()
-	if not CPAPI.IsCamelotVersion or sell or not AuctionHouseFrame or not hooksecurefunc then return end
-	local f=AuctionHouseFrame.CommoditiesSellFrame
-	if not (f and f.GetDepositAmount and f.CanPostItem and f.GetItem and f.UpdatePostState and f.UpdatePostButtonState and f.UpdateTotalPrice
-		and f.SetSearchResultPrice and f.GetUnitPrice and f.GetQuantity and f.GetDuration
-		and f.PostButton and f.Deposit and f.Deposit.GetAmount and f.Deposit.MoneyDisplayFrame and f.HookScript
-		and C_Item and C_Item.GetItemID and api and api.CalculateCommodityDeposit)
-		or f:IsForbidden() or f:IsProtected() or f.PostButton:IsProtected() then
-		if f then saleNote('auctionForm','unverified','native UI refresh','unsupported or protected') end
-		return
-	end
-	sell=f
-	local update,button,eligible=f.UpdatePostState,f.UpdatePostButtonState,f.CanPostItem
-	local function ready(self)
-		local item=self:GetItem()
-		if not item or not item:IsValid() then cancelSale();return true end
-		local id=C_Item.GetItemID(item)
-		if waiting and (item~=waiting.item or id~=waiting.id) then cancelSale() end
-		local amount=CPAPI.Scrub(self:GetDepositAmount())
-		if type(amount)=='number' and amount>=0 then
-			if waiting then
-				saleNote('auctionReadiness','deposit available',id,amount,waiting.event or 'form update')
-				clearWait()
-			end
-			return true
-		end
-		-- Never retain an enabled Post or the previous item's money as a quote.
-		self.PostButton:SetEnabled(false)
-		self.PostButton:SetTooltip(RETRIEVING_ITEM_INFO)
-		local money=self.Deposit.MoneyDisplayFrame
-		if money:IsShown() then hiddenMoney=money;money:Hide() end
-		if not waiting then
-			waiting={id=id,item=item}
-			saleNote('auctionReadiness','incomplete',id,'deposit unavailable',tostring(self:GetQuantity())..' / '..tostring(self:GetDuration()))
-			if CPAPI.IsEventValid('ITEM_DATA_LOAD_RESULT') then
-				syncEvents()
-				if C_Item.IsItemDataCachedByID and C_Item.RequestLoadItemDataByID and not C_Item.IsItemDataCachedByID(id) then
-					C_Item.RequestLoadItemDataByID(id)
-				end
-			end
-		end
-		return false
-	end
-	function f:UpdatePostState()
-		local pending=waiting~=nil
-		if not ready(self) then return self:UpdateTotalPrice() end
-		update(self)
-		if pending and not waiting and self:GetItem() then
-			saleNote('auctionForm','refreshed',self:GetUnitPrice(),self.Deposit:GetAmount(),
-				self.PostButton:IsEnabled() and 'post enabled' or 'native restrictions')
-		end
-	end
-	-- The native click checks eligibility again, even if the price fields
-	-- have not changed. A previously displayed quote can be unavailable now.
-	-- Guard the shared form predicate only. Never post, retry, or supply a
-	-- deposit here. All native eligibility decisions still run on a quote.
-	function f:CanPostItem(...)
-		if waiting or not ready(self) then return false,RETRIEVING_ITEM_INFO end
-		return eligible(self,...)
-	end
-	function f:UpdatePostButtonState()
-		-- Finish the money display before accepting a newly available quote.
-		if waiting then return self:UpdatePostState() end
-		return button(self)
-	end
+-- Observe only the selected source. Counts and lock changes cannot establish
+-- where an item went, even when the original slot fills again.
+local function slotState(a)
+ if not (a.slot and C_Container and C_Container.GetContainerItemInfo) then return end
+ local info=C_Container.GetContainerItemInfo(a.bag,a.slot)
+ local e=a.e
+ if not info then e.slotMissing=true;return end
+ local id=CPAPI.Scrub(info.itemID)
+ if not id then return end
+ if id~=a.id then e.slotChanged=true;return end
+ local locked=CPAPI.Scrub(info.isLocked)
+ e.stack=CPAPI.Scrub(info.stackCount)
+ if not e.initialStack then e.initialStack=e.stack end
+ if locked then e.locked=true elseif locked==false and e.locked then e.unlocked=true end
+ if e.slotMissing then e.reappeared=true end
+end
+local function inventory(a)
+ safeListing(slotState,a)
+ local e=a.e
+ local n=a.id and readNumber(C_Item.GetItemCount,a.id)
+ if not n then return end
+ e.bags=n
+ if not e.initial then e.initial=n end
+ if n<e.initial then e.decreased=true end
+ if e.decreased and n>=e.initial then e.returned=true end
+end
+local function releaseButton(a)
+ if not a.disabled then return end
+ a.disabled=nil
+ if open and a.form:IsShown() and a.form:GetItem() then a.form:UpdatePostButtonState() end
+end
+local function endListing(reason,matched)
+ local a=attempt
+ if not a then return end
+ attempt=nil
+ if a.timer then a.timer:Cancel() end
+ syncEvents()
+ local e=a.e
+ inventory(a)
+ e.finished=reason
+ if matched then
+  e.matched=true
+  saleNote('listingResult','observed',a.id,a.serial,'created ID '..a.created..' matches owned item / quantity / buyout')
+ else
+  if (e.returned or e.reappeared) and not a.created then
+   e.fault=true
+   saleNote('listingReturn','incomplete',a.id,a.serial,'bag count or slot recovered without receipt / cause unknown')
+  elseif a.sent and not a.created and not a.confirm and not e.denial then
+   e.fault=true
+   saleNote('listingMissing','incomplete',a.id,a.serial,reason..' / no creation evidence')
+  end
+  saleNote('listingResult','unverified',a.id,a.serial,reason..(a.created and ' / unmatched creation' or ' / no associated creation'))
+ end
+ record(a,'finished')
+ releaseButton(a)
+end
+local function checkOwned()
+ local a=attempt
+ if not (a and a.created and a.id and api.GetNumOwnedAuctions and api.GetOwnedAuctionInfo) then return end
+ local n=api.GetNumOwnedAuctions()
+ a.e.owned=n
+ for i=1,math.min(256,n) do
+  local r=api.GetOwnedAuctionInfo(i)
+  if r and r.auctionID==a.created then
+   if r.itemKey and r.itemKey.itemID==a.id and r.quantity==a.qty and a.buy and a.buy>0
+    and r.buyoutAmount==a.buy and not a.ambiguous and not a.e.multi and not a.e.denial then
+    endListing('matched native creation',true)
+   else
+    a.e.different=true
+    saleNote('listingEvidence','unverified',a.id,a.serial,'owned details differ or overlapping submissions')
+   end
+   return
+  end
+ end
+end
+local processEvents={
+ AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED='queued',AUCTION_HOUSE_THROTTLED_MESSAGE_SENT='sentToQueue',
+ AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED='response',AUCTION_HOUSE_THROTTLED_SYSTEM_READY='systemReady',
+}
+local function journalListing(event,value,total)
+ local a=attempt
+ if not a then return end
+ local e=a.e
+ if event=='AUCTION_HOUSE_AUCTION_CREATED' then
+  if type(value)~='number' or not a.sent or a.confirm then return end
+  if a.created and a.created~=value then a.ambiguous=true end
+  a.created=value;e.receipt=value;e.receiptAt=GetTime()-a.start;e.ambiguous=a.ambiguous
+  saleNote('listingReceipt','unverified',a.id,value,'native ID / attempt '..a.serial)
+  checkOwned()
+  if attempt==a and not e.different then releaseButton(a) end
+ elseif event=='OWNED_AUCTIONS_UPDATED' then checkOwned()
+ elseif event=='ITEM_LOCK_CHANGED' then
+  if not a.slot or value~=a.bag or total~=a.slot then return end
+  slotState(a)
+ elseif event=='AUCTION_HOUSE_POST_ERROR' or event=='AUCTION_MULTISELL_FAILURE' then
+  e.denial=event;e.fault=true
+  saleNote('listingDenied','blocked',a.id,a.serial,event)
+  saleNote('listingFailure','rejected',a.id,a.serial,event)
+  return endListing('native post error')
+ elseif event=='AUCTION_HOUSE_POST_WARNING' then
+  e.warning=true
+  saleNote('listingWarning','observed',a.id,a.serial,'native confirmation required')
+ elseif event=='AUCTION_HOUSE_SHOW_ERROR' or event=='AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED' then
+  if event=='AUCTION_HOUSE_SHOW_ERROR' then e.errorID=CPAPI.Scrub(value) else e.dropped=true end
+  saleNote('listingEvidence','unverified',a.id,value,event..' during attempt '..a.serial)
+ elseif event=='BAG_UPDATE_DELAYED' then
+  inventory(a)
+  if not e.bag then saleNote('listingBag','unverified',a.id,a.serial,'inventory changed / no listing proof') end
+  e.bag=true
+ elseif event=='AUCTION_MULTISELL_START' then e.multi=value
+ elseif event=='AUCTION_MULTISELL_UPDATE' then e.completed=value;e.multi=total
+ elseif processEvents[event] then
+  -- These are shared queue edges, never an acknowledgement of this post.
+  e[processEvents[event]]=GetTime()-a.start
+ else return end
+ if attempt==a then record(a,event) end
+end
+local function samePending(f,item,id)
+ local a=attempt
+ if not (a and a.sent and a.form==f and id and id==a.id and (not a.created or a.e.different)) then return false end
+ if a.confirm then
+  local overlay=AuctionHouseFrame.DialogOverlay
+  if not (overlay and overlay:IsShown()) then return false end
+ end
+ if a.slot and item.GetBagAndSlot then
+  local bag,slot=item:GetBagAndSlot()
+  return a.bag==bag and a.slot==slot
+ end
+ return item==a.item
+end
+local function startListing(f,kind,item,duration,qty,price,buy)
+ local id=item and item:IsValid() and C_Item.GetItemID(item)
+ if samePending(f,item,id) then
+  local a=attempt
+  a.e.repeatPress=true
+  record(a,'duplicate press')
+  saleNote('listingDuplicate','blocked',id,a.serial,'same source still pending')
+  return
+ end
+ local overlap=attempt and attempt.sent and not attempt.confirm and not attempt.created and attempt.id==id
+ endListing('superseded')
+ serial=serial+1
+ local e={kind=kind,id=id,duration=duration,quantity=qty,price=price,buy=buy,ambiguous=overlap}
+ local a={id=id,serial=serial,form=f,item=item,qty=qty,buy=kind=='Commodity' and price and price*qty or buy,
+  ambiguous=overlap,e=e,start=GetTime(),click=true}
+ if id and item.GetBagAndSlot then a.bag,a.slot=item:GetBagAndSlot() end
+ attempt=a
+ a.timer=C_Timer.NewTimer(20,function() if a==attempt then safeListing(endListing,a.confirm and 'confirmation not observed' or a.created and 'owned match unavailable' or 'receipt timeout') end end)
+ syncEvents()
+ inventory(a)
+ e.deposit=f.Deposit and readNumber(f.Deposit.GetAmount,f.Deposit)
+ e.ready=api.IsThrottledMessageSystemReady()
+ e.cached=id and C_Item.IsItemDataCachedByID and C_Item.IsItemDataCachedByID(id)
+ e.enabled=f.PostButton:IsEnabled()
+ local context=watch[f]
+ if type(context)=='table' then
+  e.selection=context.selection
+  context.presses=(context.presses or 0)+1
+  e.press=context.presses
+  e.warm=context.warm
+  e.prepared=context.prepared
+  e.preparation=context.phase
+  e.cause=context.cause
+  e.sourceReady=context.location
+  e.classification=context.status
+  e.keyReady=context.keyReady
+  e.prepChanges=context.changes
+  e.async=context.async
+  e.prepTime=context.since and GetTime()-context.since
+  e.firstBlock=context.firstBlock
+  e.stale=context.stale
+ end
+ if kind=='Item' then
+  e.fieldBuy=f.PriceInput and readNumber(f.PriceInput.GetAmount,f.PriceInput)
+  e.selectedPrice=CPAPI.Scrub(f.searchResultPrice)
+  local mode=f.BuyoutModeCheckButton
+  if mode and mode.GetChecked then e.buyoutMode=CPAPI.Scrub(mode:GetChecked()) end
+ end
+ record(a,'click')
+ saleNote('listingInput','attempt',id,serial,kind..' qty '..tostring(qty)..' duration '..tostring(duration)..' price '..tostring(price)..' buy '..tostring(buy))
+ saleNote('listingQuote','observed',serial,e.deposit,'cached '..tostring(e.cached)..' ready '..tostring(e.ready)..' enabled '..tostring(e.enabled))
+end
+local function trackForm(f,kind)
+ if not (f and f.PostButton and f.GetPostDetails and f.GetItem and f.ClearPost and f.CachePendingPost and C_Timer and C_Timer.NewTimer
+  and f.PostButton.HasScript and f.PostButton:HasScript('PreClick') and not f:IsForbidden()) or watch[f] then return end
+ local context={selection=0}
+ watch[f]=context
+ local function begin() startListing(f,kind,f:GetPostDetails()) end
+ f.PostButton:HookScript('PreClick',function() if open then safeListing(begin) end end)
+ local function mark(phase,item,duration,qty,price,buy)
+  local a=attempt
+  if not a or a.form~=f then return end
+  local e=a.e
+  if phase=='request' or phase=='confirm' then
+   if phase=='request' and (not a.click or a.sent) or phase=='confirm' and not a.confirm then
+    a.ambiguous=true;e.ambiguous=true
+    saleNote('listingDuplicate','mismatch',a.id,a.serial,'unpaired native post')
+    return
+   end
+   if item~=a.item or duration~=e.duration or qty~=a.qty or price~=e.price or buy~=e.buy then
+    a.ambiguous=true;e.ambiguous=true
+    saleNote('listingArguments','mismatch',a.id,a.serial,'request differs from button snapshot')
+   end
+   e[phase]=GetTime()-a.start
+   a.sent=true;e.sent=true;a.confirm=nil
+  elseif phase=='pending' then a.confirm=true;e.pending=true
+  elseif phase=='cleared' then e.cleared=f:GetItem()==nil;e.clearAt=GetTime()-a.start
+  elseif phase=='slot' then
+   if f:GetItem() then return end
+   e.empty=true
+  elseif phase=='returned' then
+   if not a.click then return end
+   e.retained=f:GetItem()==a.item and a.item~=nil
+   a.click=nil
+   if CPAPI.JournalStage then CPAPI.JournalStage('listingInput','unverified','button returned / see sale outcome') end
+   if not (a.sent or a.confirm) then
+    e.fault=true
+    saleNote('listingDispatch','unverified',a.id,a.serial,'no request observed / item retained '..tostring(f:GetItem()~=nil))
+    if not e.block and e.enabled then saleNote('listingMissing','incomplete',a.id,a.serial,'enabled click / no post observed') end
+    return endListing('gate stopped or unavailable')
+   end
+  end
+  record(a,phase)
+  saleNote('listing'..phase,'unverified',a.id,a.serial,kind..' / slot empty '..tostring(f:GetItem()==nil))
+ end
+ local function observe(obj,key,phase)
+  if type(obj[key])=='function' then hooksecurefunc(obj,key,function(...) safeListing(mark,phase,...) end) end
+ end
+ observe(api,'Post'..kind,'request')
+ observe(api,'ConfirmPost'..kind,'confirm')
+ observe(f,'CachePendingPost','pending')
+ observe(f,'ClearPost','cleared')
+ observe(f,'SetItem','slot')
+ f.PostButton:HookScript('PostClick',function() safeListing(mark,'returned') end)
+end
+local function attachListings()
+ if not (AuctionHouseFrame and hooksecurefunc and api) then return end
+ safeListing(trackForm,AuctionHouseFrame.CommoditiesSellFrame,'Commodity')
+ safeListing(trackForm,AuctionHouseFrame.ItemSellFrame,'Item')
+end
+local guarded={}
+local function clearWait(f)
+ if not waiting or (f and f~=waiting.form) then return end
+ if hiddenMoney then hiddenMoney:Show();hiddenMoney=nil end
+ local owner=guarded[waiting.form]
+ if owner then owner.request,owner.askedLocation=nil,nil end
+ local b=waiting.form.PostButton
+ if waiting.label and b:GetText()==waiting.message then b:SetText(waiting.label) end
+ waiting=nil
+ syncEvents()
+end
+local function cancelSale(f)
+ if waiting and (not f or waiting.form==f) then
+  saleNote('auctionReadiness','cancelled',waiting.id,nil,'sell form closed or replaced')
+  clearWait(f)
+ end
+ if not f or f==sell then priorPrice=nil end
+ if currentForm and (not f or f==currentForm) then currentForm=nil;syncEvents() end
+end
+-- Event payloads can arrive out of order. They only wake a fresh read of
+-- the live form. Never commit an event's quantity, quote or price.
+local function refreshSale(event,id,success)
+ if not open then return end
+ local f=currentForm or waiting and waiting.form
+ if not f or not f:IsShown() then return end
+ local item=f:GetItem()
+ if not item then return cancelSale(f) end
+ local ctx=guarded[f]
+ local wanted=ctx and ctx.id or waiting and waiting.id
+ if type(id)=='table' then id=id.itemID end
+ if id and wanted and id~=wanted then
+  if ctx and not ctx.stale then ctx.stale=true;saleNote('auctionResponse','ignored',wanted,id,'other item') end
+  return
+ end
+ if ctx then
+  if ctx.updating then return end
+  ctx.cause=event
+  ctx.async=(ctx.async or 0)+1
+ end
+ if waiting and waiting.form==f then
+  waiting.event=event
+  if event=='ITEM_DATA_LOAD_RESULT' and success==false then
+   saleNote('auctionReadiness','rejected',id,waiting.reason,'load failed / retain until positive readback')
+  end
+ end
+ f:UpdatePostState()
+end
+local function guardSale(f,commodity)
+ if not f or guarded[f] then return end
+ -- Older commodity-only owners keep the original nullable quote guard.
+ local full=api.IsSellItemValid and api.GetAvailablePostCount
+ if not full and not (CPAPI.IsCamelotVersion and commodity) then return end
+ if not (f.GetDepositAmount and f.CanPostItem and f.GetItem and f.UpdatePostState and f.UpdatePostButtonState and f.UpdateTotalPrice
+  and (not commodity or f.SetSearchResultPrice and f.GetUnitPrice) and f.GetQuantity and f.GetDuration
+  and f.PostButton and f.Deposit and f.Deposit.GetAmount and f.Deposit.MoneyDisplayFrame and f.HookScript
+  and C_Item and C_Item.GetItemID and (commodity and api.CalculateCommodityDeposit or not commodity and api.CalculateItemDeposit))
+  or f:IsForbidden() or f:IsProtected() or not f.PostButton.IsProtected or f.PostButton:IsProtected() then
+  saleNote('auctionForm','unverified','native UI refresh','unsupported or protected')
+  return
+ end
+ local ctx=watch[f] or {selection=0}
+ guarded[f]=ctx
+ if commodity then sell=f end
+ local update,button,eligible=f.UpdatePostState,f.UpdatePostButtonState,f.CanPostItem
+ local function phase(state,reason)
+  if state~=ctx.phase or reason~=ctx.reason then
+   ctx.phase,ctx.reason=state,reason
+   ctx.changes=(ctx.changes or 0)+1
+   if state=='preparing' then ctx.firstBlock=ctx.firstBlock or reason;ctx.warm=reason end
+   saleNote('auctionPreparation',state,ctx.id,ctx.selection,(reason or 'native predicate')..' / '..(ctx.cause or 'form'))
+  end
+ end
+ local function selectItem(self,item)
+  if waiting then clearWait() end
+  ctx.item=item
+  ctx.id=item:IsValid() and CPAPI.Scrub(C_Item.GetItemID(item)) or nil
+  ctx.guid=nil
+  ctx.selection=ctx.selection+1
+  ctx.since=GetTime();ctx.cause='selection'
+  ctx.prepared,ctx.warm,ctx.firstBlock,ctx.request,ctx.stale=nil,nil,nil,nil,nil
+  ctx.location,ctx.keyReady,ctx.status,ctx.askedLocation=nil,nil,nil,nil
+  ctx.changes,ctx.presses,ctx.async=0,0,0
+  currentForm=self
+  syncEvents()
+  phase('selection')
+ end
+ if full and f.SetItem then
+  hooksecurefunc(f,'SetItem',function(self)
+   local item=self:GetItem()
+   if not item then
+    ctx.item=nil;cancelSale(self)
+    return
+   end
+   -- Base SetItem refreshes before the subclass installs stack and price.
+   -- The final native setter need not generate another text-change edge.
+   if not rawequal(ctx.item,item) then selectItem(self,item) end
+   if self:IsShown() then ctx.cause='selection committed';self:UpdatePostState() end
+  end)
+ end
+ local function waitFor(self,item,id,reason,tooltip)
+  self.PostButton:SetEnabled(false)
+  self.PostButton:SetTooltip(tooltip or RETRIEVING_ITEM_INFO)
+  local money=self.Deposit.MoneyDisplayFrame
+  if money:IsShown() then hiddenMoney=money;money:Hide() end
+  if attempt and attempt.form==self and attempt.click and not attempt.sent and attempt.e.eligible==nil then attempt.e.block=reason end
+  if not waiting then waiting={id=id,item=item,form=self};syncEvents() end
+  if waiting.reason~=reason then
+   waiting.reason=reason
+   saleNote('auctionReadiness','incomplete',id,reason,tostring(self:GetQuantity())..' / '..tostring(self:GetDuration()))
+  end
+  ctx.prepared=false
+  phase('preparing',reason)
+  local b=self.PostButton
+  if not tooltip and b.GetText and b.SetText and RETRIEVING_ITEM_INFO then
+   waiting.label=waiting.label or b:GetText()
+   waiting.message=RETRIEVING_ITEM_INFO
+   if waiting.label and b:GetText()~=waiting.message then b:SetText(waiting.message) end
+  elseif waiting.label and b:GetText()==waiting.message then b:SetText(waiting.label) end
+  if id and CPAPI.IsEventValid('ITEM_DATA_LOAD_RESULT') then
+   if ctx.location==false and not ctx.askedLocation and C_Item.RequestLoadItemData then
+    ctx.askedLocation=true;C_Item.RequestLoadItemData(item)
+   elseif ctx.location~=false and not ctx.request and C_Item.IsItemDataCachedByID and C_Item.RequestLoadItemDataByID and
+     (not C_Item.IsItemDataCachedByID(id) or reason=='classification pending') then
+    ctx.request=true;C_Item.RequestLoadItemDataByID(id)
+   end
+  end
+  return false,tooltip or RETRIEVING_ITEM_INFO
+ end
+ local function ready(self)
+  local item=self:GetItem()
+  if not item then ctx.item=nil;cancelSale(self);return true end
+  if full and (not rawequal(ctx.item,item) or currentForm~=self) then selectItem(self,item) end
+  if not item:IsValid() then
+   if full or not commodity then return waitFor(self,item,ctx.id,'invalid location',AUCTION_HOUSE_SELL_FRAME_ERROR_ITEM) end
+   cancelSale(self);return true
+  end
+  local id=CPAPI.Scrub(C_Item.GetItemID(item))
+  if waiting and (waiting.form~=self or item~=waiting.item or id~=waiting.id) then clearWait() end
+  if full then
+   ctx.id=ctx.id or id
+   local guid=C_Item.GetItemGUID and CPAPI.Scrub(C_Item.GetItemGUID(item))
+   if ctx.id and id~=ctx.id or ctx.guid and guid and guid~=ctx.guid then
+    return waitFor(self,item,ctx.id,'sell item changed',AUCTION_HOUSE_SELL_FRAME_ERROR_ITEM)
+   end
+   ctx.guid=ctx.guid or guid
+   if not id or not self:GetDuration() or type(self:GetQuantity())~='number' then return waitFor(self,item,id,'form incomplete') end
+   local status=Enum and Enum.ItemCommodityStatus
+   if status and api.GetItemCommodityStatus then
+    ctx.status=CPAPI.Scrub(api.GetItemCommodityStatus(item))
+    if ctx.status==nil or ctx.status==status.Unknown then return waitFor(self,item,id,'classification pending') end
+    if ctx.status~=(commodity and status.Commodity or status.Item) then
+     return waitFor(self,item,id,'wrong sell form',AUCTION_HOUSE_SELL_FRAME_ERROR_ITEM)
+    end
+   end
+   if C_Item.IsItemDataCached and C_Item.RequestLoadItemData then ctx.location=C_Item.IsItemDataCached(item) end
+   if CPAPI.IsEventValid('ITEM_DATA_LOAD_RESULT') and (ctx.location==false or
+    C_Item.IsItemDataCachedByID and C_Item.RequestLoadItemDataByID and C_Item.IsItemDataCachedByID(id)==false) then
+    return waitFor(self,item,id,'item data pending')
+   end
+   ctx.request,ctx.askedLocation=nil,nil
+   -- Native key info is optional list decoration, not a posting prerequisite.
+   if ctx.keyReady~=true and api.GetItemKeyFromItem and api.GetItemKeyInfo then
+    local key=api.GetItemKeyFromItem(item)
+    ctx.keyReady=key~=nil and api.GetItemKeyInfo(key)~=nil
+   end
+  end
+  local amount=CPAPI.Scrub(self:GetDepositAmount())
+  if attempt and attempt.form==self and attempt.click and not attempt.sent and attempt.e.eligible==nil then attempt.e.quote=amount end
+  if type(amount)~='number' or amount<0 then return waitFor(self,item,id,'deposit unavailable') end
+  if waiting then
+   saleNote('auctionReadiness','deposit available',id,amount,waiting.event or 'form update')
+   clearWait(self)
+  end
+  return true
+ end
+ function f:UpdatePostState()
+  local pending=waiting and waiting.form==self
+  if not ready(self) then return self:UpdateTotalPrice() end
+  ctx.updating=true
+  local ok,err=pcall(update,self)
+  ctx.updating=nil
+  if not ok then error(err,0) end
+  if full and self:GetItem() and not waiting then
+   ctx.prepared=self.PostButton:IsEnabled()
+   phase(ctx.prepared and 'ready' or 'restricted')
+  end
+  if pending and not waiting and self:GetItem() then
+   saleNote('auctionForm','refreshed',commodity and self:GetUnitPrice() or self:GetTotalPrice(),self.Deposit:GetAmount(),
+    self.PostButton:IsEnabled() and 'post enabled' or 'native restrictions')
+  end
+ end
+ -- Validate at Blizzard's last synchronous predicate. Only the native owner can
+ -- post. A refresh never replays input, edits price/quantity, or clears a slot.
+ function f:CanPostItem(...)
+  if waiting and waiting.form==self then return false,RETRIEVING_ITEM_INFO end
+  local ok,reason=ready(self)
+  if not ok then return false,reason end
+  local item=self:GetItem()
+  if item and item:IsValid() then
+   local id=CPAPI.Scrub(C_Item.GetItemID(item))
+   local e=attempt and attempt.form==self and attempt.click and not attempt.sent and attempt.e
+   if samePending(self,item,id) then
+    attempt.disabled=true
+    self.PostButton:SetEnabled(false)
+    self.PostButton:SetTooltip(ERR_GENERIC_THROTTLE)
+    return false,ERR_GENERIC_THROTTLE
+   end
+   local valid=not full or api.IsSellItemValid(item,false)
+   if e and e.eligible==nil then e.valid=valid end
+   if not valid then
+    return waitFor(self,item,id,'sell item changed or invalid',AUCTION_HOUSE_SELL_FRAME_ERROR_ITEM)
+   end
+   if api.GetAvailablePostCount then
+    local available=CPAPI.Scrub(api.GetAvailablePostCount(item))
+    if e and e.eligible==nil then e.available=available end
+    if type(available)~='number' or self:GetQuantity()>available then
+     saleNote('listingQuantity','blocked',self:GetQuantity(),available,'live sellable count changed')
+     if full then return waitFor(self,item,id,'quantity unavailable',AUCTION_HOUSE_SELL_FRAME_ERROR_QUANTITY) end
+     return false,AUCTION_HOUSE_SELL_FRAME_ERROR_QUANTITY
+    end
+   end
+  end
+  local allowed,why=eligible(self,...)
+  if attempt and attempt.form==self and attempt.click and not attempt.sent then
+   -- Native processing can refresh the disabled button inside PostItem,
+   -- before the secure post-hook runs. Keep the original decision.
+   if attempt.e.eligible~=nil then
+    attempt.e.refreshEligible=not not allowed
+    return allowed,why
+   end
+   attempt.e.eligible=not not allowed
+   if not allowed then attempt.e.block='native eligibility' end
+  end
+  return allowed,why
+ end
+ function f:UpdatePostButtonState()
+  if not ctx.updating and (waiting and waiting.form==self or full and self:GetItem()) then return self:UpdatePostState() end
+  return button(self)
+ end
+ f:HookScript('OnHide',function() cancelSale(f) end)
+ f:HookScript('OnShow',function(self)
+  if self:GetItem() then self:UpdatePostState() end
+ end)
+ if full and f.SetSearchResultPrice and not (commodity and CPAPI.IsCamelotVersion) then
+  hooksecurefunc(f,'SetSearchResultPrice',function(self)
+   if open and self:IsShown() and self:GetItem() then ctx.cause='price committed';self:UpdatePostState() end
+  end)
+ end
+ if not (commodity and CPAPI.IsCamelotVersion) then return end
 	hooksecurefunc(f,'SetSearchResultPrice',function(self,price)
 		if not open or not price or not self:IsShown() then return end
 		local committed=self:GetUnitPrice()
@@ -944,13 +1481,10 @@ local function observeSell()
 		if committed~=price then return saleNote(key,'mismatch',price,committed,'price fields') end
 		-- SetNumber on unchanged fields need not fire OnTextChanged. This is
 		-- the one boundary after all three fields have been committed.
+		ctx.cause='price committed'
 		self:UpdatePostState()
 		saleNote(key,waiting and 'incomplete' or 'committed',price,committed,
 			waiting and 'deposit pending' or self.PostButton:IsEnabled() and 'post enabled' or 'native restrictions')
-	end)
-	f:HookScript('OnHide',cancelSale)
-	f:HookScript('OnShow',function(self)
-		if self:GetItem() then self:UpdatePostState() end
 	end)
 	if f.PostButton.HookScript then
 		f.PostButton:HookScript('OnClick',function()
@@ -964,9 +1498,111 @@ local function observeSell()
 	end
 end
 
+local function observeSell()
+ attachListings()
+ if not (AuctionHouseFrame and hooksecurefunc and api) then return end
+ if not watch[AuctionHouseFrame] and AuctionHouseFrame.SetDialogOverlayShown then
+  watch[AuctionHouseFrame]=true
+  hooksecurefunc(AuctionHouseFrame,'SetDialogOverlayShown',function(_,shown)
+   if not shown and attempt and attempt.confirm and attempt.e.warning then
+    attempt.e.dialogClosed=true
+    safeListing(endListing,'confirmation closed without observed submit')
+   end
+  end)
+ end
+ guardSale(AuctionHouseFrame.CommoditiesSellFrame,true)
+ guardSale(AuctionHouseFrame.ItemSellFrame,false)
+end
+
 -- The sell form and the scan may independently need the same item event.
+-- A non-nil key record can still lack its name. Blizzard has already
+-- stopped listening in this case. Revisit only the current browse rows.
+local browseRows={pending={}}
+do
+	local watched,queued
+	local function present(name)
+		return type(name)=='string' and name:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):find('%S')
+	end
+	local function render(cell,row,previous,nextSet)
+		local key=row.itemKey
+		local id=key.itemID
+		if not id or cell.rowData~=row or not cell.HandleItemNameTruncation or not cell.Text or not cell.Icon then return end
+		local text=cell.Text:GetText()
+		if present(text) and not previous[id] then return end
+		local info=api.GetItemKeyInfo(key,cell.restrictQualityToFilter)
+		if info and not present(info.itemName) and (key.battlePetSpeciesID or 0)==0 and (key.itemSuffix or 0)==0
+			and (key.itemLevel or 0)==0 and C_Item and C_Item.GetItemInfo then
+			local name,_,quality,_,_,_,_,_,_,icon=C_Item.GetItemInfo(id)
+			if present(name) and quality==info.quality and icon==info.iconFileID then
+				local copy={}
+				for k,v in pairs(info) do copy[k]=v end
+				copy.itemName=name
+				info=copy
+			end
+		end
+		if cell.rowData~=row or row.itemKey~=key then return end
+		if info and present(info.itemName) and info.quality and info.iconFileID then
+			cell:UpdateDisplay(key,info)
+			local match=cell.Text:GetText()
+			local ok=match and match:find(info.itemName,1,true) and cell.Icon:GetTexture()==info.iconFileID
+			saleNote('auctionRow',ok and 'observed' or 'mismatch',id,row.totalQuantity,'current key name and icon readback')
+		else
+			if not info and cell.ClearDisplay then cell:ClearDisplay() end
+			if not previous[id] and not nextSet[id] then
+				saleNote('auctionRow','unverified',id,row.totalQuantity,'waiting for complete item key')
+				if C_Item and C_Item.RequestLoadItemDataByID and (key.battlePetSpeciesID or 0)==0 then
+					C_Item.RequestLoadItemDataByID(id)
+				end
+			end
+			nextSet[id]=true
+		end
+	end
+	local function reconcile()
+		local box=watched
+		local pending={}
+		if open and box and box:IsVisible() then
+			for _,line in box:EnumerateFrames() do
+				local row=line.rowData
+				if row and row.itemKey then
+					for _,cell in ipairs(line.cells or {}) do render(cell,row,browseRows.pending,pending) end
+				end
+			end
+		end
+		local toggle=(next(browseRows.pending)==nil)~=(next(pending)==nil)
+		browseRows.pending=pending
+		if toggle then syncEvents() end
+	end
+	function browseRows.refresh()
+		if queued or not open or not watched then return end
+		queued=true
+		RunNextFrame(function()
+			queued=nil
+			if open and not pcall(reconcile) then saleNote('auctionRow','failed',nil,nil,'visible row refresh') end
+		end)
+	end
+	function browseRows.attach()
+		local view=AuctionHouseFrame and AuctionHouseFrame.BrowseResultsFrame
+		local box=view and view.ItemList and view.ItemList.ScrollBox
+		if not (box and box.EnumerateFrames and api and api.GetItemKeyInfo and RunNextFrame) then return end
+		if watched~=box then
+			watched=box
+			local events=ScrollBoxListMixin and ScrollBoxListMixin.Event
+			if box.RegisterCallback and events and events.OnScroll then
+				box:RegisterCallback(events.OnScroll,browseRows.refresh,browseRows)
+			end
+			if box.HookScript then box:HookScript('OnShow',browseRows.refresh) end
+			if hooksecurefunc and view.ItemList.RefreshScrollFrame then hooksecurefunc(view.ItemList,'RefreshScrollFrame',browseRows.refresh) end
+		end
+		browseRows.refresh()
+	end
+end
+
 syncEvents = CPAPI.CreateEventSubscription(frame, {
 	items = {'ITEM_DATA_LOAD_RESULT'},
+	sale = {'PLAYER_MONEY','PLAYER_REGEN_ENABLED'},
+	locks = {'ITEM_LOCK_CHANGED'},
+	listing = {'AUCTION_MULTISELL_START','AUCTION_MULTISELL_UPDATE','AUCTION_MULTISELL_FAILURE',
+		'AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED','AUCTION_HOUSE_THROTTLED_MESSAGE_SENT','AUCTION_HOUSE_THROTTLED_MESSAGE_RESPONSE_RECEIVED'},
 	keys = {'ITEM_KEY_ITEM_INFO_RECEIVED'},
 	always = {'AUCTION_HOUSE_SHOW'},
 	scan = {'REPLICATE_ITEM_LIST_UPDATE','PLAYER_LOGOUT','PLAYER_LEAVING_WORLD','PLAYER_ENTERING_WORLD'},
@@ -981,21 +1617,28 @@ syncEvents = CPAPI.CreateEventSubscription(frame, {
 		'COMMODITY_SEARCH_RESULTS_ADDED',
 		'AUCTION_HOUSE_PURCHASE_COMPLETED',
 		'AUCTION_HOUSE_AUCTION_CREATED',
+		'AUCTION_HOUSE_POST_ERROR','AUCTION_HOUSE_POST_WARNING','AUCTION_HOUSE_SHOW_ERROR',
+		'OWNED_AUCTIONS_UPDATED','AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED','BAG_UPDATE_DELAYED',
 	},
 }, function(group)
+	if group == 'listing' then return attempt~=nil end
 	if group == 'scan' then return active~=nil end
-	if group == 'items' then return open and waiting or active and active.loading end
-	if group == 'keys' then return active and active.loading end
+	if group == 'locks' then return attempt~=nil or open and currentForm~=nil end
+	if group == 'sale' then return open and currentForm~=nil end
+	if (group=='items' or group=='keys') and open and next(browseRows.pending) then return true end
+	if group == 'items' then return open and (waiting or currentForm) or active and active.loading end
+	if group == 'keys' then return open and waiting or active and active.loading end
 	return group == 'always' or open
 end)
 
-if CPAPI.IsCamelotVersion and EventUtil and EventUtil.ContinueOnAddOnLoaded then
+if EventUtil and EventUtil.ContinueOnAddOnLoaded then
 	EventUtil.ContinueOnAddOnLoaded('Blizzard_AuctionHouseUI',observeSell)
 end
 local function opened()
 	if open then return end
 	open = true
 	observeSell()
+	browseRows.attach()
 	syncEvents()
 	browseFallback = nil
 	if active then
@@ -1014,10 +1657,35 @@ local function configure()
 	if AuctionHouseFrame and AuctionHouseFrame:IsShown() then opened() end
 end
 frame:SetScript('OnEvent', function(_, event, ...)
+	if attempt then safeListing(journalListing,event,...) end
+	if event=='AUCTION_HOUSE_BROWSE_RESULTS_UPDATED' or event=='AUCTION_HOUSE_BROWSE_RESULTS_ADDED' then
+		browseRows.refresh()
+	elseif event=='AUCTION_HOUSE_CLOSED' then
+		wipe(browseRows.pending)
+	elseif (event=='ITEM_DATA_LOAD_RESULT' or event=='ITEM_KEY_ITEM_INFO_RECEIVED') and next(browseRows.pending) then
+		local item=...
+		if type(item)=='table' then item=item.itemID end
+		if not item or browseRows.pending[item] then browseRows.refresh() end
+	end
+	if event=='ITEM_LOCK_CHANGED' and currentForm then
+		local item=currentForm:GetItem()
+		if item and item.GetBagAndSlot then
+			local b,s=item:GetBagAndSlot()
+			local bag,slot=...
+			if b==bag and s==slot then refreshSale(event) end
+		end
+	end
+	if event=='ITEM_LOCK_CHANGED' or processEvents[event] and event~='AUCTION_HOUSE_THROTTLED_SYSTEM_READY'
+		or event=='AUCTION_MULTISELL_START' or event=='AUCTION_MULTISELL_UPDATE' or event=='AUCTION_MULTISELL_FAILURE' then return end
+	if event=='PLAYER_MONEY' or event=='PLAYER_REGEN_ENABLED' then return refreshSale(event) end
+	if event=='BAG_UPDATE_DELAYED' or event=='AUCTION_HOUSE_THROTTLED_SYSTEM_READY' then refreshSale(event)
+	elseif event=='ITEM_SEARCH_RESULTS_UPDATED' or event=='ITEM_SEARCH_RESULTS_ADDED' then refreshSale(event,...) end
 	if event == 'AUCTION_HOUSE_SHOW' then opened()
 	elseif event == 'AUCTION_HOUSE_CLOSED' then
 		if retryTimer then retryTimer:Cancel(); retryTimer = nil end
+		open=false
 		cancelSale()
+		safeListing(endListing,'auction house closed')
 		open, wanted, browseFallback = false, false, nil
 		wipe(pendingPurchases)
 		syncEvents()
@@ -1054,7 +1722,7 @@ frame:SetScript('OnEvent', function(_, event, ...)
 	elseif event == 'ITEM_DATA_LOAD_RESULT' or event == 'ITEM_KEY_ITEM_INFO_RECEIVED' then
 		local id = ...
 		if active and active.loading and active.loading[id] then active.wake() end
-		if event == 'ITEM_DATA_LOAD_RESULT' then refreshSale(event,...) end
+		refreshSale(event,...)
 	elseif event == 'COMMODITY_SEARCH_RESULTS_UPDATED' and api then
 		refreshSale(event,...)
 		pcall(commodityUpdated, ...)
@@ -1087,11 +1755,25 @@ end
 -- SellPrice is processed by Blizzard before this line callback. The
 -- tooltip is still being laid out, so the price is included in its height.
 local priced = setmetatable({}, {__mode = 'k'})
-local function addPrice(tip, id, link, showEmpty)
+-- A purchase receipt is a total. A scan estimate is a unit price.
+function CPAPI.ExcludeMarketPrice(id,link,bound)
+ if bound then return true end
+ local bind=C_Item and C_Item.GetItemInfo and CPAPI.Scrub(select(14,C_Item.GetItemInfo(link or id)))
+ return bind==1 or bind==4
+end
+local function addPrice(tip, id, link, showEmpty, stack, bound)
 	if priced[tip] or type(id) ~= 'number' or id <= 0 then return end
+	if CPAPI.ExcludeMarketPrice(id,link,bound) then return end
 	local price, _, approximate, purchase, previous = env:GetMarketEstimate(id, link)
 	if type(price) == 'number' and price > 0 then
-		tip:AddDoubleLine('AH price', env:FormatMarketMoney(price) .. (purchase and ' (paid total)' or previous and ' (previous scan)' or approximate and ' (base item)' or ''))
+		tip:AddDoubleLine('AH price', env:FormatMarketMoney(price) .. (not purchase and stack and stack>1 and ' each' or '') .. (purchase and ' (paid total)' or previous and ' (previous scan)' or approximate and ' (base item)' or ''))
+		if not purchase then
+			-- Never multiply one variant by the count of other item variants.
+   local limit=C_Item and C_Item.GetItemMaxStackSizeByID and CPAPI.Scrub(C_Item.GetItemMaxStackSizeByID(id))
+   local owned=limit and limit>1 and C_Item.GetItemCount and CPAPI.Scrub(C_Item.GetItemCount(id,false))
+			if stack and stack>1 then tip:AddDoubleLine('Stack value ('..stack..')',env:FormatMarketMoney(stack*price)) end
+			if type(owned)=='number' and owned>1 and owned~=stack then tip:AddDoubleLine('Total owned value ('..owned..')',env:FormatMarketMoney(owned*price)) end
+		end
 	elseif showEmpty then
 		tip:AddDoubleLine('AH price', 'No cached price', 1, 1, 1, 0.65, 0.65, 0.65)
 	else
@@ -1168,7 +1850,8 @@ local function priceTooltip(tip, data, phase, bag, slot)
 	id = id or itemIDFromLink(link) or (type(data) == 'table' and CPAPI.Scrub(data.id))
 	-- The cursor calls this before adding its controls. The SellPrice callback
 	-- handles native money rows and leaves subsequent item lines untouched.
-	addPrice(tip, id, link, bagItem)
+	local stack=bagItem and C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag,slot)
+	addPrice(tip, id, link, bagItem,stack and CPAPI.Scrub(stack.stackCount),stack and CPAPI.Scrub(stack.isBound))
 end
 
 function ConsolePort:AddBagAuctionPrice(tip, data, bag, slot)

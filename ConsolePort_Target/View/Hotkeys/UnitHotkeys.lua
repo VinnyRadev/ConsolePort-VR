@@ -441,6 +441,19 @@ function UH:DisplayBindings()
 end
 
 function UH:FinalizeBindings(matchedUnitID)
+	if matchedUnitID and CPAPI.JournalCheckpoint and UnitIsUnit and RunNextFrame then
+		local session=self:GetAttribute('hotkeySession')
+		local owner=db('unitHotkeyFocusMode') and 'focus' or 'target'
+		local token=matchedUnitID:match('^raid%d+$') or matchedUnitID:match('^party%d+$') or 'unit'
+		CPAPI.JournalCheckpoint('unitHold','matched',owner,token)
+		RunNextFrame(function()
+			if session~=self:GetAttribute('hotkeySession') then return end
+			local exists=CPAPI.Scrub(UnitExists(matchedUnitID))
+			local same=exists and CPAPI.Scrub(UnitIsUnit(owner,matchedUnitID))
+			CPAPI.JournalCheckpoint('unitHold',same and 'observed' or 'unverified',owner,token,
+				same and 'matching unit after release' or 'lost, restricted or changed')
+		end)
+	end
 	CPAPI.JournalEvent('targeting','FinalizeBindings',matchedUnitID and 'matched' or 'released')
 	self.displayActive, self.displayInput = nil, nil
 	local redrawOnFinish, redrawAlpha = self.display.redraw, self.display.alpha;

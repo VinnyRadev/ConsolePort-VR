@@ -65,8 +65,9 @@ local function candidate(bag, slot)
 	if CPAPI.ProtectCleanupItem(bag,slot,info,auction or 0) then return end
 	local comparable = auction
 	if paid and count > 1 then comparable = nil end
+ local excluded=CPAPI.ExcludeMarketPrice and CPAPI.ExcludeMarketPrice(info.itemID,info.hyperlink,CPAPI.Scrub(info.isBound))
 	return {bag=bag,slot=slot,id=info.itemID,guid=guid,name=name or info.hyperlink or ('Item '..info.itemID),
-		quality=CPAPI.Scrub(info.quality) or CPAPI.Scrub(quality),icon=info.iconFileID,count=count,total=total,ah=auction,paid=paid, value=math.min(total or math.huge, comparable or math.huge)}
+		quality=CPAPI.Scrub(info.quality) or CPAPI.Scrub(quality),icon=info.iconFileID,count=count,total=total,ah=auction,paid=paid,excluded=excluded, value=math.min(total or math.huge, comparable or math.huge)}
 end
 
 local function money(value)
@@ -98,7 +99,7 @@ local function label()
 			row.Text:SetTextColor(color and color.r or 1, color and color.g or 1, color and color.b or 1)
 			row.Text:SetText(entry.name)
 			row.price:SetText('Vendor: '..(entry.total and money(entry.total) or '?')
-				..(entry.paid and '     AH paid: ' or '     AH: ')..(entry.ah and money(entry.ah) or 'No cached price'))
+				..(entry.excluded and '' or (entry.paid and '     AH paid: ' or entry.count>1 and '     AH stack: ' or '     AH: ')..(entry.ah and money(entry.ah) or 'No cached price')))
 			row:SetID(first + index - 1)
 			if direct and entry == selected then row:LockHighlight() else row:UnlockHighlight() end
 		end

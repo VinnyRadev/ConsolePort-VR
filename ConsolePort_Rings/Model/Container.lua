@@ -152,6 +152,7 @@ end
 
 -- Keep a logical identity for each nested ring. Display indices can change on every refresh.
 function Container:GetSelectionIdentity(info,action)
+	if info.layerSwap then return 'layerSwap:'..info.layerSwap end
 	if info.communication then return 'phrase:'..tostring(action.text) end
 	for _,field in ipairs({'collectionToy','outfit','gearID','ring','battlePet','emote','targetMarker','pingAction','binding','spell','item','mount','macrotext','macro','action','equipmentset','house','camp','randomFavorite','omniumFolio','addonButton','addonOverflow'}) do
 		if info[field]~=nil then return field..':'..tostring(info[field]) end
@@ -162,6 +163,7 @@ function Container:RememberNested(index)
 	local set=self:GetAttribute('state')
 	local entries=self.selectionEntries and self.selectionEntries[set]
 	if not entries or set=='Smart' or not entries[index] then return end
+ if entries[index]:match('^ring:') and (set:match('^~?Mounts') or set:match('^~?BattlePets')) then return end
 	self.nestedSelections=self.nestedSelections or {}
 	if set:match('^~gear') then
 		local id=tonumber(entries[index]:match('^gearID:(%d+)$'))

@@ -105,6 +105,12 @@ local function GetCustomAction(data)
 			end},
 			{type=env.Attributes.Function,func='folio'}
 	end
+	if data.layerSwap then
+		local key=data.layerSwap
+		return {text=data.label,tooltip=data.label,texture=data.image,func=function(_,context)
+			if context=='layerSwap' and CPAPI.LayerSwap then CPAPI.LayerSwap.Run(key) end
+		end},{type=env.Attributes.Function,func='layerSwap'}
+	end
 	if data.communication then
 		local comm=CPAPI.Communication
 		local source,kind,index,channel=data.phraseSource,data.communicationContext,data.communication,data.destination
@@ -235,6 +241,7 @@ local function GetCustomAction(data)
 	if data.ring then
 		local _, _, name, texture = env:GetDescriptionFromRingLink(data.link)
 		if data.ring=='~ContextEmotes' then name,texture='Emote Ring','Interface\\Icons\\INV_ValentinesCard01' end
+		if data.ring=='~LayerSwap' then name,texture='Layer Swap',[[Interface\Icons\INV_Misc_Map_01]] end
 		if data.ring=='~Communication' then name='Communication' end
 		if data.ring=='~Equipment' then name,texture='Equipment Set Ring',[[Interface\Icons\INV_Helmet_08]] end
 		if data.ring=='~Toys' then
@@ -246,7 +253,7 @@ local function GetCustomAction(data)
 			end
 		end
 		if data.ring=='~Wardrobe' or data.page then
-			name=data.page and ((data.pageStep==-1 and 'Previous page ' or 'Next page ')..data.page..' / '..#(data.ring:match('^~gear') and env.EquipmentSets or data.ring:match('^~toys') and env.Toys or env.Wardrobe).pages) or 'Wardrobe Ring'
+			name=data.page and ((data.pageStep==-1 and 'Previous page ' or 'Next page ')..data.page..' / '..(data.totalPages or #(data.ring:match('^~gear') and env.EquipmentSets or data.ring:match('^~toys') and env.Toys or env.Wardrobe).pages)) or 'Wardrobe Ring'
 			texture=data.page and (data.pageStep==-1 and [[Interface\Buttons\UI-SpellbookIcon-PrevPage-Up]]
 				or [[Interface\Buttons\UI-SpellbookIcon-NextPage-Up]]) or function(icon)
 				if not C_Texture or not C_Texture.GetAtlasInfo or C_Texture.GetAtlasInfo('transmog-icon-ui') then
@@ -257,8 +264,14 @@ local function GetCustomAction(data)
 				icon:SetTexture(first and first.icon or [[Interface\Icons\INV_Chest_Cloth_04]])
 			end
 		end
-		local secureEnvData = {
-			type = env.Attributes.NestedRing;
+		if data.smartCategory then
+    local id=tostring(data.ring)
+    local labels={['~ContextEmotes']='Emotes',['~Toys']='Toys',['~Wardrobe']='Wardrobe',['~Equipment']='Equipment Sets',
+     ['~Consumables']='Consumables',BattlePets='Battle Pets',TargetMarkers='Target Markers',[tostring(CPAPI.DefaultRingSetID)]='Utilities'}
+    name=labels[id] or name
+   end
+   local secureEnvData = {
+   type = env.Attributes.NestedRing;
 			ring = tostring(data.ring);
 		};
 		return { -- LAB data
@@ -277,6 +290,7 @@ local function GetCustomAction(data)
 		};
 		return { -- LAB data
 			func = CPAPI.Static(secureEnvData);
+			contextColor = CPAPI.ContextTint(data.binding);
 			text = name;
 			texture = texture;
 			tooltip = name;

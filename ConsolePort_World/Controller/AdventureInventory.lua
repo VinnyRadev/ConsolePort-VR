@@ -36,6 +36,7 @@ local function upgrade(link,loc)
 	end
 	return complex and 'Potential upgrade • compare effects' or 'Higher item level • compare stats'
 end
+A.ItemComparison=upgrade
 A.Upgrade=upgrade
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.TooltipDataType then
 	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item,function(tip)

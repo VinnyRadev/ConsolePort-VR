@@ -97,7 +97,7 @@ local function inVashjir()
 	local id = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit('player')
 	return id == 203 or id == 201 or id == 204 or id == 205
 end
-local lastVashjir, lastFlight
+local lastVashjir, lastFlight, mountsPending
 local function mounts(list)
 	local journal = C_MountJournal
 	if not journal then return false end
@@ -105,23 +105,52 @@ local function mounts(list)
 	lastVashjir = inVashjir()
 	local seahorse = 75207
 	if lastVashjir and IsPlayerSpell and IsPlayerSpell(seahorse) then addSpell(list, seahorse) end
-	local capacity = collectionCapacity - #list
+	if UnitOnTaxi and UnitOnTaxi('player') or UnitInVehicle and UnitInVehicle('player') then mountsPending=true;return false end
+ local collectionCapacity=CPAPI and CPAPI.IsCamelotVersion and math.huge or collectionCapacity
+ local capacity = collectionCapacity - #list
 	local rarity = LibStub('MountsRarity-2.0', true)
 	local onlyFavorites = db('ringMountFavoritesOnly')
 	lastFlight = flightAllowed()
 	local candidates = {}
-	for _, id in ipairs(journal.GetMountIDs() or {}) do
-		local _, spell, _, _, _, _, favorite, _, _, hidden, collected = journal.GetMountInfoByID(id)
-		if lastVashjir and collected and spell == seahorse then
-			if not list[2] then list[2] = map.mount(id); capacity = collectionCapacity - #list end
-		elseif collected and not hidden and spell and (not onlyFavorites or favorite) and journal.GetMountUsabilityByID(id, false) then
-			local kind = select(5, journal.GetMountInfoExtraByID(id))
-			if (lastFlight and flyingTypes[kind]) or groundTypes[kind] then
-				candidates[#candidates+1] = {id=id, spell=spell, flies=flyingTypes[kind],
-					ownership=rarity and rarity:GetRarityByID(id) or math.huge}
-			end
-		end
+ local ids=journal.GetMountIDs()
+ if not ids or not next(ids) then
+		mountsPending=true
+		if CPAPI and CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('mountProjection','unverified',0,0,'empty collection, retained') end
+		return false
 	end
+	mountsPending=nil
+	local unavailable,filtered,missing=0,0,0
+ local ownerCount,favoriteCount,clientTypes=0,0,0
+ local fallback=onlyFavorites and CPAPI and CPAPI.IsCamelotVersion and {}
+ local function consider(id,spell,favorite)
+  if not journal.GetMountUsabilityByID(id,false) then unavailable=unavailable+1;return end
+  local kind=select(5,journal.GetMountInfoExtraByID(id))
+  if not kind then missing=missing+1
+		elseif flyingTypes[kind] and not lastFlight or spell==seahorse and not lastVashjir then filtered=filtered+1
+        elseif not flyingTypes[kind] and not groundTypes[kind] and not (CPAPI and CPAPI.IsCamelotVersion) then filtered=filtered+1
+        else
+            -- Forever supplies usable ground mounts outside the Retail type list.
+            if not flyingTypes[kind] and not groundTypes[kind] then clientTypes=clientTypes+1 end
+   candidates[#candidates+1]={id=id,spell=spell,favorite=favorite,flies=flyingTypes[kind],
+    ownership=rarity and rarity:GetRarityByID(id) or math.huge}
+  end
+ end
+ for _,id in ipairs(ids) do
+  local _,spell,_,_,_,_,favorite,_,_,hidden,collected=journal.GetMountInfoByID(id)
+  if collected==nil or collected and not hidden and not spell then missing=missing+1 end
+  if collected and not hidden and spell then
+   ownerCount=ownerCount+1
+   if favorite then favoriteCount=favoriteCount+1 end
+  end
+  if lastVashjir and collected and spell==seahorse then
+   if not list[2] then list[2]=map.mount(id);capacity=collectionCapacity-#list end
+  elseif collected and not hidden and spell then
+   if not onlyFavorites or favorite then consider(id,spell,favorite)
+   elseif fallback then fallback[#fallback+1]=id;fallback[#fallback+1]=spell end
+  end
+ end
+ -- Only evaluate non-favorites when the full pass establishes the fallback.
+ if fallback and #candidates==0 then for i=1,#fallback,2 do consider(fallback[i],fallback[i+1],false) end end
 	table.sort(candidates, function(a, b)
 		if a.ownership == b.ownership then return a.id < b.id end
 		return a.ownership < b.ownership
@@ -131,6 +160,8 @@ local function mounts(list)
 		local group = mount.flies and flying or ground
 		if #group < collectionCapacity and not seen[mount.spell] then
 			local action = map.mount(mount.id)
+			if not action and map.spellID then action=map.spellID(mount.spell) end
+			if not action then missing=missing+1 end
 			if action then
 				group[#group+1] = action
 				seen[mount.spell] = true
@@ -141,6 +172,13 @@ local function mounts(list)
 	local airCount = math.min(#flying, math.max(math.ceil(capacity / 2), capacity - #ground))
 	for i = 1, airCount do list[#list+1] = flying[i] end
 	for i = 1, math.min(#ground, capacity-airCount) do list[#list+1] = ground[i] end
+ if CPAPI and CPAPI.JournalCheckpoint then
+  CPAPI.JournalCheckpoint('mountProjection',missing>0 and 'unverified' or 'observed',ownerCount,#list-1,
+			('favorites %d unavailable %d type/zone %d missing %d native %d'):format(favoriteCount,unavailable,filtered,missing,clientTypes))
+		CPAPI.JournalCheckpoint('collectionHealth',ownerCount>0 and #list==1 and 'unverified' or 'observed',ownerCount,#list-1,'mounts / favorites '..favoriteCount)
+	end
+	mountsPending=missing>0 or ownerCount==0 or unavailable>0 and #list==1
+	if mountsPending and #list==1 then return false end
 end
 
 local function foreverProfessions(list, ...)
@@ -212,13 +250,28 @@ local function pings(list)
 end
 local function battlePets(list)
 	local api = C_PetJournal
+ local collectionCapacity=CPAPI.IsCamelotVersion and math.huge or collectionCapacity
+ if CPAPI.IsCamelotVersion and (UnitOnTaxi and UnitOnTaxi('player') or UnitInVehicle and UnitInVehicle('player')) then return false end
 	if CPAPI.IsCamelotVersion and api and api.IsJournalUnlocked and not api.IsJournalUnlocked() then return false end
 	local ids = api and api.GetOwnedPetIDs and api.GetOwnedPetIDs()
 	if not ids then return false end
 	list[1] = {type='custom',randomFavorite=243819}
 	local levels, favorites = db('ringPetLevel'), db('ringPetFavorites')
 	local unique, onlyFavorites = db('ringPetUnique'), db('ringPetFavoritesOnly')
-	local best = {}
+	local ownerCount,favoriteCount=0,0
+ local snapshot={}
+ if CPAPI.IsCamelotVersion then
+  for _,id in ipairs(ids) do
+   local r=api.GetPetInfoTableByPetID(id)
+   if r then
+    snapshot[id]=r;ownerCount=ownerCount+1
+    if r.isFavorite then favoriteCount=favoriteCount+1 end
+   end
+  end
+  if #ids>0 and ownerCount==0 then return false end
+  if favoriteCount==0 then onlyFavorites=false end
+ end
+ local best = {}
 	local function better(a,b)
 		if a.quality ~= b.quality then return a.quality > b.quality end
 		if levels and a.level ~= b.level then return a.level > b.level end
@@ -226,10 +279,10 @@ local function battlePets(list)
 		return a.id < b.id
 	end
 	for _, id in ipairs(ids) do
-		local info = api.GetPetInfoTableByPetID(id)
-		if info and info.canBattle and (not onlyFavorites or info.isFavorite)
+		local info = snapshot[id] or api.GetPetInfoTableByPetID(id)
+		if info and (info.canBattle or CPAPI.IsCamelotVersion) and (not onlyFavorites or info.isFavorite)
 			and (api.IsCurrentlySummoned(id) or api.PetIsSummonable(id)) then
-			local quality = select(5, api.GetPetStats(id))
+			local quality = select(5, api.GetPetStats(id)) or (CPAPI.IsCamelotVersion and 0)
 			if quality then
 				local row = {id=id, species=info.speciesID, quality=quality, level=info.petLevel or 0, favorite=not not info.isFavorite}
 				local position, duplicate
@@ -249,6 +302,9 @@ local function battlePets(list)
 		end
 	end
 	for i, row in ipairs(best) do list[i+1] = {type='custom', battlePet=row.id} end
+ if CPAPI.IsCamelotVersion and CPAPI.JournalCheckpoint then
+  CPAPI.JournalCheckpoint('collectionHealth',ownerCount>0 and #best==0 and 'unverified' or 'observed',ownerCount,#best,'pets / favorites '..favoriteCount)
+ end
 end
 
 local addonButtons, addonNames = {}, {}
@@ -270,6 +326,7 @@ local function discoverAddonButtons()
 			or frame.frameId and frame.overlayTexture and (frame.data or frame.glowTexture)
 	end
 	local function add(name,button)
+		if CPAPI and CPAPI.LayerSwap and (name=='LayerSwap' or name=='LibDBIcon10_LayerSwap' or button and button==LibDBIcon10_LayerSwap) then return end
 		if type(name)~='string' or not button or button==ConsolePortBugJournalButton or name=='ConsolePortBugJournalButton' or seen[button] or addonButtons[name] or button:IsForbidden()
 			or button:IsProtected() or not button:IsObjectType('Button') or not button:GetScript('OnClick') then return end
 		seen[button]=true
@@ -648,6 +705,13 @@ local eventRings = {
 	QUEST_LOG_UPDATE = {'smart'},
 	UPDATE_EXTRA_ACTIONBAR = {'smart'},
 }
+if CPAPI.IsCamelotVersion then
+ eventRings.PLAYER_CONTROL_GAINED={'mounts','pets'}
+ eventRings.VEHICLE_UPDATE={'mounts','pets'}
+else
+	eventRings.PLAYER_CONTROL_GAINED={'mounts'}
+	eventRings.VEHICLE_UPDATE={'mounts'}
+end
 if env.Toys then eventRings.UPDATE_MACROS={};eventRings.ACTIONBAR_SLOT_CHANGED={} end
 if CPAPI.IsCamelotVersion and CPAPI.IsEventValid('SKILL_LINES_CHANGED') then
 	eventRings.SKILL_LINES_CHANGED={'professions','smart'}
@@ -686,10 +750,11 @@ frame:SetScript('OnEvent', function(_, event, id, success)
 		if env.Toys then env.Toys:CollectionEvent(event,id) end
 	end
 	if supported('mounts') and db('ringGeneratemounts') and (event == 'ZONE_CHANGED' or event == 'ZONE_CHANGED_INDOORS' or event == 'ZONE_CHANGED_NEW_AREA' or event == 'SPELLS_CHANGED') then
-		if flightAllowed() ~= lastFlight or inVashjir() ~= lastVashjir then dirty.mounts = true end
+		if mountsPending and event=='ZONE_CHANGED_NEW_AREA' or flightAllowed() ~= lastFlight or inVashjir() ~= lastVashjir then dirty.mounts = true end
 		if (event == 'ZONE_CHANGED' or event == 'ZONE_CHANGED_INDOORS') and not dirty.mounts then return end
 	end
 	local keys = eventRings[event] or order
+ if CPAPI.IsCamelotVersion and event=='COMPANION_UPDATE' then keys={'pets','mounts'} end
 	for _, key in ipairs(keys) do
 		if supported(key) and db('ringGenerate' .. key) and (key ~= 'pets' or db('ringPetsEnabled')) then dirty[key] = true end
 	end

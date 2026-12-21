@@ -85,7 +85,11 @@ function Button:UpdateLocal()
 	end
 	self:SetRotation(self.rotation or 0)
 	self:Skin()
+	if self.refreshPending then return end
+	self.refreshPending=true
 	RunNextFrame(function()
+		self.refreshPending=nil
+		if not self:IsVisible() then return end
 		env:TriggerEvent('OnButtonUpdated', self)
 		local spellId = self:GetSpellId()
 		if spellId and C_SpellActivationOverlay.IsSpellOverlayed(spellId) then
@@ -106,7 +110,13 @@ function Button:SetFocusTooltip()
 	GameTooltip_SetDefaultAnchor(GameTooltip, self)
 	local toy=self:GetRingToy()
 	if toy then GameTooltip:SetToyByItemID(toy) else self:SetTooltip() end
-	if self.disableHints then return end;
+ if CPAPI.AdventureHint and self:GetStateType()=='item' then
+  local value=self:GetStateAction()
+  local id=tonumber(value) or type(value)=='string' and tonumber(value:match('item:(%d+)'))
+  local ok,hint=pcall(CPAPI.AdventureContext or CPAPI.AdventureHint,CPAPI.AdventureContext and 'item' or id,id)
+  if ok and hint then GameTooltip:AddLine(hint,1,.84,.48,true) end
+ end
+ if self.disableHints then return end;
 
 	local use = env.Frame:GetTooltipUsePrompt()
 	local remove = env.Frame:GetTooltipRemovePrompt()
@@ -147,7 +157,13 @@ function Button:GetActiveText()
 				self.pendingLabelID=id
 				CPAPI.JournalAdventure('utility','itemNameRequested',id)
 				Item:CreateFromItemID(id):ContinueOnItemLoad(function()
-					if self.pendingLabelID~=id or self:GetStateType()~='item' or self:GetStateAction()~=value then return end
+					if self.pendingLabelID~=id then return end
+					self.pendingLabelID=nil
+					local current=self:GetStateType()=='item' and self:GetStateAction()
+					if (tonumber(current) or type(current)=='string' and tonumber(current:match('item:(%d+)')))~=id then
+						CPAPI.JournalAdventure('utility','itemNameSuperseded',id)
+						return
+					end
 					local loaded=C_Item.GetItemInfo(id)
 					CPAPI.JournalAdventure('utility',loaded and 'itemNameAvailable' or 'itemNameUnavailable',id)
 					if loaded and self:IsVisible() then env:TriggerEvent('OnButtonUpdated',self) end

@@ -350,7 +350,30 @@ db:RegisterSafeCallbacks(Cursor.OnDataLoaded, Cursor,
 ---------------------------------------------------------------
 -- Script handlers
 ---------------------------------------------------------------
+local function raidReceipt(cursor,unit)
+	if not CPAPI.JournalCheckpoint then return end
+	local mode = cursor:GetAttribute('usefocus') and 'focus' or cursor:GetAttribute('useroute') and 'redirect' or 'target'
+	local token = CPAPI.Scrub(unit)
+	if type(token)~='string' or not (token:match('^raid%d+$') or token:match('^party%d+$') or token=='player') then token='other' end
+	local bound=CPAPI.Scrub(cursor.SetTarget:GetAttribute('unit'))
+	local status = 'unknown'
+	if token~='other' and CPAPI.Scrub(UnitExists(token)) then
+		local near,checked
+		if UnitInRange and token~='player' and not InCombatLockdown() then near,checked=UnitInRange(token) end
+		if UnitIsConnected and CPAPI.Scrub(UnitIsConnected(token))==false then status='offline'
+		elseif UnitIsDeadOrGhost and CPAPI.Scrub(UnitIsDeadOrGhost(token)) then status='dead'
+		elseif CPAPI.Scrub(checked) and CPAPI.Scrub(near)==false then status='out of range'
+		else status='present' end
+	end
+	CPAPI.JournalCheckpoint('raidNavigation',token=='other' and 'unverified' or bound==token and 'observed' or 'mismatch',
+		mode,token,status..' / focus only')
+end
+
 function Cursor:OnHide()
+	if CPAPI.JournalCheckpoint then
+		local retained = CPAPI.Scrub(self.SetTarget:GetAttribute('unit')) or CPAPI.Scrub(self.SetFocus:GetAttribute('unit'))
+		CPAPI.JournalCheckpoint('raidNavigation',retained and 'unverified' or 'released','unit references',retained and 'hidden' or 'clear')
+	end
 	self.unit, self.isCasting, self.isChanneling, self.resetPortrait = nil, nil, nil, nil;
 	self:UnregisterEvent('UNIT_HEALTH')
 	if CPAPI.JournalReadback then CPAPI.JournalReadback('raidOwner',self,false) end
@@ -442,6 +465,7 @@ do 	local IsSpellHarmful, IsSpellHelpful = C_Spell.IsSpellHarmful, C_Spell.IsSpe
 	Cursor.UnitPortrait.SetPortrait  = SetPortraitTexture;
 
 	function Cursor:UpdateUnit(unit)
+		if self.unit~=unit then raidReceipt(self,unit) end
 		self.unit = unit;
 		if UnitExists(unit) then
 			self:UpdateHealthForUnit(unit)
@@ -650,6 +674,12 @@ local function ReconcileFrames(previous, current)
 				Counts[frame] = remaining;
 			end
 		end
+	end
+	-- Compact raid frames recycle widgets across roster changes. The set
+	-- of objects alone cannot establish that the current token is still owned.
+	local selected = Cursor:GetAttribute('node')
+	if not changed and selected and not selected:IsForbidden() and not InCombatLockdown() then
+		changed = not CPAPI.Scrub(selected:IsVisible()) or CPAPI.Scrub(selected:GetAttribute('unit')) ~= CPAPI.Scrub(Cursor:GetAttribute(CPAPI.RaidCursorUnit))
 	end
 	if changed then
 		Cursor:SetFrameRef('cachenode', Cursor)

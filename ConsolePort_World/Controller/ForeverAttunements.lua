@@ -150,6 +150,18 @@ local function field(id,key)
  if not lib then return end
  return optional(lib.Quest.Get,id,key)
 end
+-- A missing quest title needs no tracker session or progress import.
+local function questField(id,key)
+ if not lib and type(GetLibQuestieDB)=='function' and type(Questie)=='table'
+  and type(Questie.API)=='table' and Questie.API.isReady==true
+  and (not C_AddOns or not C_AddOns.IsAddOnLoaded or query(C_AddOns.IsAddOnLoaded,'QuestieDB')) then
+  local data=optional(GetLibQuestieDB,6,'ConsolePort_World')
+  if type(data)=='table' and type(data.Quest)=='table' and type(data.Quest.Get)=='function' then lib=data end
+ end
+ return field(id,key)
+end
+function T.QuestLabel(id) return questField(id,'name') end
+function T.NextQuest(id) return questField(id,'nextQuestInChain') end
 local function extra(id,step)
  if not lib then return end
  local giver=field(id,'startedBy')

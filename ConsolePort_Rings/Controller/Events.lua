@@ -166,6 +166,10 @@ if (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.rin
 end
 
 function Events:BAG_UPDATE_DELAYED()
+ if C_Item and C_Item.GetItemCount then
+  local present=C_Item.GetItemCount(211527)>0
+  if self.sleepingBag~=present then self.sleepingBag=present;self:QueueRefresh() end
+ end
 	if CPAPI.IsRetailVersion then return end
 	if not self:IsAutoEnabled() then return end;
 	_(self.ToggleInventoryQuestItems, self, not self.announcedBagAdditions)

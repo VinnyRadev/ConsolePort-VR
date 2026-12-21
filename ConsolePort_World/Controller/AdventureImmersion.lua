@@ -67,9 +67,12 @@ local function present(f)
 	db:TriggerEvent('OnAdventureDialogue',true)
 	log('dialogue',f:IsVisible() and 'presented' or 'presentationUnverified',f:GetName())
 end
+local goalText,goalCount
 local events=CreateFrame('Frame')
 local show={GOSSIP_SHOW=true,QUEST_GREETING=true,QUEST_DETAIL=true,QUEST_PROGRESS=true,QUEST_COMPLETE=true}
 local function event(_,e,guid,onMap)
+ if e=='PLAYER_REGEN_ENABLED' and goalText then A.GoalNotice(goalText,0) end
+ if e=='PLAYER_LEAVING_WORLD' then goalText,goalCount=nil,nil end
 	if show[e] then
 		local f=e=='GOSSIP_SHOW' and GossipFrame or QuestFrame
 		dialogueRevision=(dialogueRevision or 0)+1
@@ -110,7 +113,8 @@ local function syncNotices()
 				for _,edge in ipairs(slot.edges) do edge:Hide() end
 			elseif not line or not line:IsShown() or clean(line:GetText())~=slot.text then
 				if not slot.line then log('exploration','backgroundLineUnavailable','UIErrorsFrame') end
-				slot.text=nil
+				slot.text,slot.line,slot.width,slot.opacity=nil,nil,nil,nil
+				slot.box:ClearAllPoints()
 				slot.box:Hide()
 				for _,edge in ipairs(slot.edges) do edge:Hide() end
 				log('exploration','backgroundReleased')
@@ -120,25 +124,42 @@ local function syncNotices()
 				if slot.line~=line or slot.width~=width then
 				slot.line,slot.width=line,width
 				local w=line.GetWrappedWidth and line:GetWrappedWidth() or line:GetStringWidth()
-				slot.box:SetSize(math.min(UIErrorsFrame:GetWidth(),w)+8,line:GetStringHeight()+4)
+				slot.box:SetSize(math.min(width,w)+8,line:GetStringHeight()+4)
 				slot.box:ClearAllPoints()
 				slot.box:SetPoint('CENTER',line)
 				log('exploration','nativeLineSize',math.floor(w)..'x'..math.floor(line:GetStringHeight()))
 				end
 				local _,_,_,a=line:GetTextColor()
-				slot.box:SetAlpha(line:GetAlpha()*(a or 1))
-				slot.box:Show()
+				local opacity=line:GetAlpha()*(a or 1)
+				if slot.opacity~=opacity then
+					slot.opacity=opacity
+					slot.box:SetAlpha(opacity)
+					for _,edge in ipairs(slot.edges) do edge:SetAlpha(opacity) end
+				end
 				if not slot.reported then
+					slot.box:Show()
+					for _,edge in ipairs(slot.edges) do edge:Show() end
 					slot.reported=true
 					log('exploration',slot.box:IsVisible() and 'backgroundVisible' or 'backgroundHidden',slot.box:GetAlpha())
 				end
-				for _,edge in ipairs(slot.edges) do edge:SetAlpha(slot.box:GetAlpha());edge:Show() end
 			end
 		end
 	end
 	if not active then noticeDriver:Hide() end
 end
-local function discoveryNotice(text)
+-- Do not displace completion feedback with a burst of simultaneous vignette updates.
+-- Independent firstSight ownership still handles repeated units and discoveries.
+local burstStart,shown,priorityUntil
+local function discoveryNotice(text,priority)
+ local now=GetTime and GetTime()
+ if now then
+  if not burstStart or now<burstStart or now-burstStart>=3 then burstStart,shown=now,0 end
+  if not priority and (shown>=3 or priorityUntil and now<priorityUntil) then
+   log('exploration','coalesced','discovery burst')
+   return false
+  end
+  if priority then priorityUntil=now+1 else shown=shown+1 end
+ end
 	local frame=UIErrorsFrame
 	if not frame or not text or text=='' then return end
 	if not frame.GetFontStringByID then frame:AddMessage(text,.58,.84,1);return end
@@ -170,6 +191,21 @@ local function discoveryNotice(text)
 	noticeDriver:Show()
 	syncNotices()
 end
+-- Use the same discovery presentation. Conflate completions in one bag
+-- reconciliation and retire a deferred notice as soon as combat ends.
+function A.BuffNotice(name,left)
+ if not InCombatLockdown() then discoveryNotice(name..' • '..left..' remaining',true) end
+end
+function A.ServiceNotice(text)
+ if not InCombatLockdown() then discoveryNotice(text,true) end
+end
+function A.GoalNotice(name,n)
+ if type(name)~='string' or not n then return end
+ goalText=name;goalCount=(goalCount or 0)+n
+ if InCombatLockdown() then return end
+ discoveryNotice('Goals completed • '..(goalCount==1 and goalText or tostring(goalCount)),true)
+ goalText,goalCount=nil,nil
+end
 function A.RareUnit()
 	if InCombatLockdown() then return end
 	local rank=clean(UnitClassification('target'))
@@ -177,8 +213,7 @@ function A.RareUnit()
 	local guid=clean(UnitGUID('target'))
 	local name=clean(UnitName('target'))
 	if guid and name and firstSight(guid) and UIErrorsFrame then
-		discoveryNotice('Rare • '..name)
-		log('exploration','notificationRequested','rare unit')
+		if discoveryNotice('Rare • '..name)~=false then log('exploration','notificationRequested','rare unit') end
 		db:TriggerEvent('OnAdventureDiscovery')
 	end
 end
@@ -205,7 +240,7 @@ function A.Discovery(guid,onMap)
 			if link and CPAPI.UncollectedLoot(link) then reward=link;break end
 		end
 	end
-	if UIErrorsFrame then discoveryNotice(kind..' • '..v.name..(reward and '   '..reward or ''));log('exploration','notificationRequested',kind) end
+	if UIErrorsFrame and discoveryNotice(kind..' • '..v.name..(reward and '   '..reward or ''))~=false then log('exploration','notificationRequested',kind) end
 	db:TriggerEvent('OnAdventureDiscovery')
 end
 if C_VignetteInfo and CPAPI.IsEventValid('VIGNETTE_MINIMAP_UPDATED') then events:RegisterEvent('VIGNETTE_MINIMAP_UPDATED') end

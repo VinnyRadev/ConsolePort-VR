@@ -1,7 +1,7 @@
--- Forever only. Observe Blizzard's own tab requests. Never query, select
+-- Shared by both clients. Observe Blizzard's own tab requests. Never query, select
 -- or transact on the player's behalf. One guild inside the character index.
 local env=CPAPI.GetEnv(...)
-if not CPAPI.IsCamelotVersion then return end
+if not (CPAPI.IsCamelotVersion or CPAPI.IsRetailVersion) then return end
 local A=env.Adventure
 local guild={}
 A.Guild=guild
@@ -26,10 +26,10 @@ local function owner()
  return guid..'/'..realm..'/'..name,rank,club and tostring(club)
 end
 local visiting,active,waiting,inspect,selected
-local live,pending,grants={},{},{}
+local live,pending={},{}
 local frame=CreateFrame('Frame')
 local function clear()
- wipe(live);wipe(pending);wipe(grants)
+ wipe(live);wipe(pending)
  active,waiting,selected=nil,nil,nil
  frame:UnregisterEvent('ITEM_DATA_LOAD_RESULT')
 end
@@ -53,15 +53,19 @@ local function identify()
 end
 local function info(id)
  local name,icon,view=read(GetGuildBankTabInfo,id)
- if type(name)=='string' and name~='' then return name,icon,view==true or view==1 end
- if view==false then return nil,nil,false end
+ if type(name)=='string' and name~='' then
+  if view==true or view==1 then return name,icon,true end
+  if view==false or view==0 then return name,icon,false end
+  return name,icon,nil
+ end
+ if view==false or view==0 then return nil,nil,false end
 end
 local function count()
  local n=read(GetNumGuildBankTabs)
  if type(n)=='number' and n>=1 and n<=8 and n==math.floor(n) then return n end
 end
 local function deny(saved,id)
- grants[id],live[id],pending[id],saved.tabs[id]=nil,nil,nil,nil
+ live[id],pending[id],saved.tabs[id]=nil,nil,nil
 end
 local function permitted(saved,id)
  local name,icon,view=info(id)
@@ -71,26 +75,26 @@ local function permitted(saved,id)
   local tab=saved.tabs[id]
   if tab and name~=tab.name then deny(saved,id) end
   return true,name,icon
- elseif not visiting and grants[id]==saved and not count() then
-  -- Some clients drop all tab metadata on close. This grant expires at
-  -- a membership/permission event or reload. Saved data cannot grant access.
-  local tab=saved.tabs[id]
-  if tab then return true,tab.name,tab.icon end
  end
  return view
+end
+local function roster()
+ if not CPAPI.IsEventValid('GUILD_ROSTER_UPDATE') then return end
+ if visiting or inspect then frame:RegisterEvent('GUILD_ROSTER_UPDATE')
+ else frame:UnregisterEvent('GUILD_ROSTER_UPDATE') end
 end
 local function refresh()
  if inspect then A.Changed('Bank') end
 end
 function guild.Inspect(on)
- inspect=on
+ if inspect~=on then inspect=on;roster() end
  if not on then selected=nil end
 end
 function guild.Select(id) selected=id end
 local function describe(saved)
  if not saved then return end
  local n=count() or saved.total
- if not n then return end
+ if type(n)~='number' or n<1 or n>8 or n%1~=0 then return end
  local list,first={}
  for i=1,n do
   local allowed,name,icon=permitted(saved,i)
@@ -109,7 +113,7 @@ function guild.View()
   return nil,nil,reason or 'Visit the Guild Bank to load tabs'
  end
  if not selected then
-  note('guildView','restricted',#list,0,'no readable tabs')
+  note('guildView','unverified',#list,0,'no verified readable tabs')
   return list,nil,'No verified tab access'
  end
  local tab=saved.tabs[selected]
@@ -133,7 +137,11 @@ local function capture(tab,retry)
   return
  end
  local allowed,name,icon=permitted(saved,tab)
- if not allowed or not name then live[tab]=nil;note('guildSnapshot','restricted',tab,nil,'no view permission');return end
+ if not allowed or not name then
+  live[tab]=nil
+  note('guildSnapshot',allowed==false and 'restricted' or 'unverified',tab,nil,'no verified view permission')
+  return
+ end
  local requested=pending[tab]
  if not (requested or live[tab] or retry) then return end
  live[tab]=nil
@@ -171,7 +179,7 @@ local function capture(tab,retry)
  saved.tabs[tab],saved.total=entry,n
  ConsolePortPersonalBankIndex=ConsolePortPersonalBankIndex or {}
  ConsolePortPersonalBankIndex.Guild=saved
- grants[tab],live[tab],pending[tab]=saved,entry,nil
+ live[tab],pending[tab]=entry,nil
  note('guildSnapshot',ConsolePortPersonalBankIndex.Guild.tabs[tab]==entry and 'confirmed' or 'mismatch',tab,#rows,'complete readable tab')
 end
 local function receive(tab,retry)
@@ -182,10 +190,10 @@ local function receive(tab,retry)
  end
  refresh()
 end
-local scoped={'GUILDBANKBAGSLOTS_CHANGED','GUILD_ROSTER_UPDATE'}
+local scoped={'GUILDBANKBAGSLOTS_CHANGED'}
 local function open()
  if visiting then return end
- visiting=true
+ visiting=true;roster()
  for _,e in ipairs(scoped) do frame:RegisterEvent(e) end
  note('guildVisit','observed',nil,count(),'native guild bank')
 end
@@ -209,7 +217,7 @@ end
 local function close()
  if not visiting then return end
  if next(pending) then note('guildSnapshot','unverified',active,nil,'closed without complete data') end
- visiting,active,waiting=nil,nil,nil;wipe(pending);wipe(live)
+ visiting,active,waiting=nil,nil,nil;wipe(pending);wipe(live);roster()
  for _,e in ipairs(scoped) do frame:UnregisterEvent(e) end
  frame:UnregisterEvent('ITEM_DATA_LOAD_RESULT')
  note('guildVisit','restored',false,not not visiting,'listeners released')
@@ -229,11 +237,10 @@ frame:SetScript('OnEvent',function(_,event,id,ok)
  elseif event=='ITEM_DATA_LOAD_RESULT' then
   if waiting and waiting.id==id then
    frame:UnregisterEvent(event)
-   if ok then receive(waiting.tab,true) end
+   if ok then receive(waiting.tab,true) else note('guildSnapshot','unverified',waiting.tab,id,'item load failed') end
   end
  elseif event=='PLAYER_GUILD_UPDATE' or event=='GUILDBANK_UPDATE_TABS' or event=='GUILD_ROSTER_UPDATE' then
   if event=='PLAYER_GUILD_UPDATE' and id and id~='player' then return end
-  if event~='GUILD_ROSTER_UPDATE' then wipe(grants) end
   if event=='PLAYER_GUILD_UPDATE' then clear() end
   local saved,reason=identify()
   if saved and ConsolePortPersonalBankIndex and ConsolePortPersonalBankIndex.Guild==saved then

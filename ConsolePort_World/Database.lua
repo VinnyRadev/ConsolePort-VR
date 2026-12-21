@@ -27,6 +27,10 @@ function env:AddQMenuFactory(collectionID, factory)
 end
 
 ---------------------------------------------------------------
+local hideServices=not (C_GossipInfo and C_GossipInfo.GetOptions and C_GossipInfo.GetActiveQuests
+	and C_GossipInfo.GetNumAvailableQuests and C_GossipInfo.GetNumActiveQuests
+	and (C_GossipInfo.SelectOption or C_GossipInfo.SelectOptionByIndex))
+local serviceHelp='Open this service only when it is the sole safe choice. Hold Shift to keep dialogue. Available or completed quests keep dialogue open.'
 ConsolePort:AddVariables({
 ---------------------------------------------------------------
 	_(ACCESSIBILITY_LABEL, INTERFACE_LABEL);
@@ -45,7 +49,6 @@ ConsolePort:AddVariables({
 		list = LOOT;
 	};
 	_('Quality of Life', SETTING_GROUP_GAMEPLAY);
-	autoThank = _{Data.Bool(false); name='Automatic Thank You Emote'; desc='Use /thank for identifiable players who buff you while solo. Once per player every five minutes during this session.'; hide=not (C_ChatInfo and C_ChatInfo.PerformEmote and C_UnitAuras and C_UnitAuras.GetAuraDataByAuraInstanceID and UnitGUID and UnitIsPlayer and UnitIsFriend and UnitCanAssist and UnitName and IsPlayerInWorld and IsInGroup and IsInRaid and C_Timer and C_Timer.NewTimer); };
 	filterPublicChat = _{Data.Bool(true); name='Filter repetitive public chat'; desc='Suppress repeated public messages from the same sender. Group, guild and private messages are preserved.'; };
 	retailCollectMail = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailCollectMail)); name = 'Open all mail on mailbox visit'; desc = 'Starts Blizzard’s Open All when the inbox is ready.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailCollectMail); };
 	retailDepositWarbound = _{Data.Bool(true); name = 'Deposit Warbound items in Warband Bank'; desc = 'Move eligible carried Warbound items when opening the Warband Bank. Hold Shift to skip this visit.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailDepositWarbound); };
@@ -64,6 +67,20 @@ ConsolePort:AddVariables({
 	retailQuestTurnIn = _{Data.Bool(false); name = 'Automatically turn in completed quests'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailQuestTurnIn); };
 	retailSingleGossip = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailSingleGossip)); name = 'Automatically continue safe dialogue'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailSingleGossip); };
 	retailResurrect = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailResurrect)); name = 'Automatically accept resurrection and reclaim your corpse'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.retailResurrect); };
+	shortGreenStats = _{Data.Bool(true); name='Short Green Stats'; desc='Shorten simple green equipment stats on English tooltips. Complex effects stay unchanged.';};
+	manualComparison = _{Data.Bool(true); name='Disable Automatic Item Comparison'; desc='Hold Shift (L2 or LT by default) to compare gear. Release it to hide the comparison.';};
+	travelTimers = _{Data.Bool(true); name='Transportation Timers'; desc='Show native dock timers where available. Taxi estimates appear after a verified trip on the same route.';};
+	_('Skip Service NPC Gossip', SETTING_GROUP_GAMEPLAY);
+	skipServiceAll = _{Data.Bool(false); name='All'; sort=101; desc='Toggle all nine services. Each opens only when it is the sole safe choice. Hold Shift to keep dialogue.'; hide=hideServices;};
+	skipServiceVendor = _{Data.Bool(false); name='Vendor'; sort=102; desc=serviceHelp; hide=hideServices;};
+	skipServiceBanker = _{Data.Bool(false); name='Bank'; sort=103; desc=serviceHelp; hide=hideServices;};
+	skipServiceTrainer = _{Data.Bool(false); name='Trainer'; sort=104; desc=serviceHelp; hide=hideServices;};
+	skipServiceTaxiNode = _{Data.Bool(false); name='Flight Master'; sort=105; desc=serviceHelp; hide=hideServices;};
+	skipServiceAuctioneer = _{Data.Bool(false); name='Auctioneer'; sort=106; desc=serviceHelp; hide=hideServices;};
+	skipServiceStableMaster = _{Data.Bool(false); name='Stable Master'; sort=107; desc=serviceHelp; hide=hideServices;};
+	skipServiceGuildBanker = _{Data.Bool(false); name='Guild Bank'; sort=108; desc=serviceHelp; hide=hideServices;};
+	skipServiceGuildTabardVendor = _{Data.Bool(false); name='Tabard Vendor'; sort=109; desc=serviceHelp; hide=hideServices;};
+	skipServiceBattleMaster = _{Data.Bool(false); name='Battlemaster'; sort=110; desc=serviceHelp; hide=hideServices;};
 	_('Quick Menu', INTERFACE_LABEL);
 	QMenuLeftButton = _{Data.Button('PAD1');
 		name = table.concat({ACCEPT, PRIMARY, KEY_BUTTON1}, ' | ');

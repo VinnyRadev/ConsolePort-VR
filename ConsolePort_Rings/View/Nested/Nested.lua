@@ -62,7 +62,9 @@ end
 
 function Ring:ClearOwner()
 	if self.owner then
-		self.owner:SetIgnoreParentAlpha(false)
+		if self.adventureHint and GameTooltip and GameTooltip:IsOwned(self.owner) then GameTooltip:Hide() end
+  self.adventureHint=nil
+  self.owner:SetIgnoreParentAlpha(false)
 		self.owner = nil;
 	end
 
@@ -109,7 +111,11 @@ env:RegisterCallback('OnButtonFocus', function(self, button, focused)
 			set=self.EquipmentSets.pages[tonumber(id:match('%d+$') or start:match('%d+$')) or 1]
 		elseif self.Wardrobe and type(id)=='string' and (id=='~Wardrobe' or id:match('^~wardrobe%d+$')) then
 			set=self.Wardrobe.pages[tonumber(id:match('%d+$')) or self.Wardrobe.byID[self.Wardrobe.lastOutfit] or 1]
-		elseif id=='~Communication' then set=self.CommunicationEntries elseif id=='~Consumables' then set=self.Consumables elseif id~='Addons' then set=self:GetSet(id) end
+		elseif id=='~LayerSwap' then set=self.LayerSwapEntries elseif id=='~Communication' then set=self.CommunicationEntries elseif id=='~Consumables' then set=self.Consumables elseif id~='Addons' then set=self:GetSet(id) end
 		self.NestedRing:SetData(button,set)
+  if CPAPI.AdventureContext and GameTooltip and self.NestedRing:IsShown() and not GameTooltip:IsShown() then
+   local ok,hint=pcall(CPAPI.AdventureContext,id,nil,set)
+   if ok and hint then self.NestedRing.adventureHint=true;GameTooltip_SetDefaultAnchor(GameTooltip,button);GameTooltip:SetText(hint);GameTooltip:Show() end
+  end
 	end
 end, env)

@@ -54,8 +54,9 @@ function Ring:ShowSmartGuidance(set)
 		hint('PAD2',prefix..'AddonBack',BACK)
 	else
 		hint(self:GetAttribute('acceptButton'),prefix..(set=='Smart' and 'SmartAccept' or 'NestedAccept'),selectText)
+		if set=='~LayerSwap' then hint(self:GetAttribute('acceptButton')=='PAD2' and 'PAD4' or 'PAD2',prefix..'AddonBack',BACK) end
 		local remove=self:GetAttribute(env.Attributes.RemoveButton)
-		if remove and not self:GetAttribute(env.Attributes.RemoveBlocked) then
+		if set~='~LayerSwap' and remove and not self:GetAttribute(env.Attributes.RemoveBlocked) then
 			hint(remove,'CLICK '..self.Remove:GetName()..':LeftButton',REMOVE)
 		end
 	end

@@ -1,5 +1,125 @@
 # Changelog
 
+## 1.3.1 — Auction history and travel estimates
+
+- Browse saved auction listings outside the Auction House. Search, filter, sort and mark favorites. Inspect price history over 24 hours or seven days. The browser keeps up to seven days of samples.
+- Review linked market, bank and profession information in Item Intelligence. Retail Armory and Recipes can use additional native sources. Hold Shift to compare Armory equipment and release it to dismiss the comparison.
+- Get flight estimates on more routes and see approximate crossing times for supported ships, zeppelins and the Deeprun Tram. Completed personal flights take priority over reference times.
+- A damaged price history no longer stops updates to healthy markets. Duplicate scans, conflicting prices at one timestamp and older samples are distinguished.
+- The VR Journal preserves unknown incident origins, flags unreliable counts, trims imported vehicle history and records more detail when camera zoom stops short.
+
+## 1.3.0 — The Adventurer Update
+
+**Prepared for review. Gameplay acceptance and reference data clearance pending.**
+
+### Plan your next adventure
+
+- Explore equipment, recipes and reputation in a shared grid. Inspect items, track a goal, review supplies, find services and plan a route. Resume unfinished goals on the same character.
+- See detailed item sources in Item Intelligence. Ordinary tooltips keep the native item and a short progression summary. The Armory filters boss patterns by your professions, shows single entries directly and remembers your place when leaving item options.
+- Review dungeon progress and companions alongside the Chronicle and Character Legacy. Chronicle chapters combine repeated visits and connect a recorded setback with a return and rematch.
+
+### Use the controller throughout the journey
+
+- Contextual actions share their colors across the HUD, binding editors, Guide and supported ring entries. Mounts are filtered for the current area while preserving manual entries and the random favorite action.
+- Recheck banker options when the service becomes available and wait for the bank to be ready before requesting a deposit. Check actual inventory changes when the client provides them.
+- Refresh missing auction names for the current row. Release stale tooltips when their unit or panel disappears. Retain the current tooltip if another owner has taken over.
+- Keep existing controller assignments, haptics, keyboard and mouse controls. Record more precise Journal evidence for outcomes and unavailable information.
+
+- Verify the current Chronicle when the usual startup event is missing. Journal entries distinguish a verified recovery from a missing owner and separate consecutive camera requests.
+- The private preview’s combat macro generator and Exploration Atlas have been removed. Existing macros, recorded locations and Companion History remain available.
+### Client differences
+
+- Forever adds reference data, world buff reminders, profession progression and observed transport timing.
+- Retail retains Blizzard’s Assisted Combat and native waypoint behavior. Mana expressions depend on accessible power information. Both clients honor protected-action restrictions.
+
+## 1.2.4
+
+### Controller navigation
+
+- Move focus between available panels with the existing command modifier and D-pad. Keep the active field, native menu or controller pointer in control where it owns the input.
+- Prefer visible quests on fresh map focus, return from details, cycle visible markers with the shoulders and navigate or zoom the canvas when available.
+- Navigate exposed crafting, trainer, spellbook, macro, stable, bag, merchant, trade, social, appearance and customization sections. Forever also supports challenge and tree pane movement in Legacy.
+- Step supported sliders, numeric controls and stack splits without confirming a purchase, trade or point allocation. Retain focus where possible and cancel a held shortcut when focus moves.
+- On Forever, find LayerSwap inside the Addon Ring. Preserve separate selections, return to the parent with Back and hide the menu if there are no available actions.
+
+### Reliability
+
+- On Retail, stop hidden native bars from continuing Assisted Combat rotation updates in controller presentation. Keep the native binding manager and restore native bar parents on returning to desktop or editing.
+- Use Blizzard’s native junk sale first for eligible batches. Check the exact confirmation data, callback, text and button. Reconcile inventory and money before considering remaining items. Stop on closure, combat, refusal or incomplete evidence. Retain individual sales when bulk selling is unavailable or unsafe.
+- Press L1/LB for the nearest eligible friend or R1/RB for the nearest eligible enemy. Hold and steer to choose a different unit. Release keeps your pick. Cancelling can leave the initial target selected. This change removes the need to prepare a new action during combat.
+- Turn off **Settings → Controller & Input → Targeting → Select Nearest on Press** to request nearest on release only when you have no directional pick. This optional fallback is unavailable in combat.
+- VR Journal distinguishes the initial targeting request, a directional pick, cancellation and binding restoration. It also tracks panel focus, native sale confirmation and observed outcomes.
+- Reuse active panel shortcuts when changing entries within the same pane, avoid duplicate frame registrations and reduce repeated item price queries.
+
+### Compatibility
+
+Retail Midnight 12.1.7 and WoW Forever 1.60.1 share one package. Keep your saved bindings and profiles.
+
+## 1.2.3
+
+### Adventure Chronicle
+
+- Open **Character → Champion Stats → Adventure → Chronicle** to read each character’s travels as dated chapters. Turn parchment pages, browse the contents, search for people or places, and revisit PvP encounters. Choose whether to keep recording without losing existing chapters.
+- Chapters now group related events, vary their opening and describe discoveries, travel, quests, progression and battles using the events the client actually reported. Search also finds recorded intervention spells and removed effects. Text handling preserves international character names.
+- A close call can become a survival story after the character lives through the danger. Where the client provides enough evidence, the book distinguishes help from another player, self-healing and revivals. It keeps totals separately from limited encounter details.
+
+### Controller targeting and menus
+
+- With the friendly or hostile hold action bound, tap to request a nearby eligible unit or hold and steer for directional targeting. The client controls availability. A directional pick takes precedence over a tap. The added quick-release action is limited to secure contexts where the button can be prepared.
+- Added a ranged weapon command for compatible learned shots. Improved group-frame selection when a frame is reused, temporary friendly casts and returning to the previous selection. Incoming offers can wait for **UI Cursor Toggle** while player-initiated confirmations keep focus.
+- Expanded supported camera, facing, backpedal and compass options. Improved placement controls for eligible targeting cursors and combat display feedback for range, ranged attacks and dual wielding.
+- **Cast fishing** recognizes compatible learned ranks. With the optional single-binding setting enabled, use the same control to cast and interact with the bobber after a bite.
+
+### Reversible Blizzard Gamepad Preset
+
+- **System & Maintenance → Blizzard Settings** offers a familiar starting layout for players moving from Forever’s native gamepad controls. Choose Complete for a consistent layout across trigger layers or Preserve Existing Bindings to keep occupied controls. Neither mode moves abilities between slots.
+- Create a dated manual backup or use the automatic recovery snapshot taken before applying a preset. Reapplying preserves the first recovery point. The addon checks effective bindings, reports conflicts and attempts to restore prior values on failure. Installation leaves the preset unapplied.
+
+### Spells, travel and maps
+
+- **Forever only** — turn on **Automatically Upgrade Spell Ranks** before training to replace eligible previous highest-rank assignments on bars and in rings. Deliberate downranks and macros stay in place.
+- **Transportation Timers** shows timing where native data is available. Eligible flights can show elapsed time, an initial estimate and estimates learned from completed routes. Cancelled or interrupted journeys do not become completed flights.
+- Zone signposts link selected adjacent maps. Optional **Show Dungeon Routes (Beta)** adds main and side paths on supported floors. Dashed paths are estimates. **Square Minimap** changes the shape of the existing minimap and can be turned off.
+- Improved map initialization, timing at transport stops and the fit of Adventure and Bank when the display changes.
+
+### Vendors, inventory and the Auction House
+
+- **Skip Service NPC Gossip** now supports individual services and an **All** control that follows those selections. Scrolling past a service no longer records a false unchecked state as its row is reused. Ambiguous choices, paid options and protected confirmations retain safeguards.
+- **Auto-Sell Junk** checks protected items and exclusions before using the native bulk sale. When a bulk sale would be unsafe, it uses eligible individual stacks. Sale feedback checks inventory and money changes. An uncertain sale is never sent again automatically.
+- **Short Green Stats** shortens recognized English equipment bonuses. **Disable Automatic Item Comparison** keeps comparison tooltips on demand with Shift. Bank search now releases keyboard focus when leaving the view.
+- Eligible recipe uses now follow secure bag-slot handling. Vendor and modifier actions keep their normal routes.
+- Create Auction waits for item and deposit data to be ready and retains the selected sale. Use one eligible press, then answer any native confirmation. The addon tracks the result without retrying the submission.
+
+### Integrations, artwork and reliability
+
+- With a compatible **LayerSwap** on Forever, use its buttons and Smart Ring submenu for supported layer commands. Group activity retains its own safeguards.
+- Updated 19 binding and HUD icon mappings, including extra actions, player menus, screenshots, emotes, ranged attacks, the Forever Legacy pane and compatible Questie, Spoken and LayerSwap actions. Dynamic icons and custom overrides retain priority.
+- Improved delayed ring artwork, controller focus restoration, message backgrounds, tooltip processing and repeated panel use. Refined Chronicle storage and search, Journal evidence retention under pressure and detection of incomplete actions. Some native results remain unobservable.
+
+## 1.2.2
+
+### Immersive Character Identity
+
+A playful traveller might whistle on a quiet road. A devout character might pause to pray at a sacred site. Turn on **Settings → Immersive Emotes** to let your character react to the world with native WoW expressions.
+
+- Choose a personality and combine up to ten Character Habits. Class, recent experiences, mood and familiar social encounters influence which responses fit.
+- Character Memory keeps a small local history of places and significant encounters. Familiar inns, past challenges and returning after time away can change the choice of expression. You can clear memories separately for each character.
+- Daily Rhythm takes activity, rest and realm time into account. Environmental Adaptation lets a first impression, such as arriving in snowy terrain, fade with familiarity. Day and night can bring different reactions.
+- Contextual responses share one clock with spontaneous expressions. Quiet moments after login can qualify without moving first. A nearby self-emote no longer silences the rest of a walk. Native AFK and activity checks still apply.
+- Taxi journeys use only expressions with no animation reference in the supported client data. Long flights can bring different reactions. The addon leaves the next-stop control alone.
+- Immersive Intoxication uses the game’s localized messages to adjust variety and timing as the character becomes tipsy, drunk, smashed or sober. It never buys or consumes a drink.
+- The master switch starts off on fresh installs. Twelve categories and four timing controls let you adjust the experience. Social Interactions includes solo buff thanks. Existing explicit preferences take priority on upgrade.
+
+These are fictional role-playing cues selected locally. They use no external AI service, make no inference about the player and never require selecting a new target. Available expressions depend on the client and the situation. Native emotes may be visible to others.
+
+### Other changes
+
+- **Auction House.** The sell form requests missing item information before enabling creation and rechecks the item and quantity at submission. An item becoming ready never submits an auction. The Journal separates a press, a native request, a rejection and evidence of creation. Retail price scans recognize additional battle-pet links and retain prior prices if a scan cannot be validated.
+- **Bank.** Retail adds read-only Guild Bank browsing alongside Personal and Warband storage. Both clients use the guild tabs the game permits you to view. Snapshots can be incomplete or out of date.
+- **Controller and keyboard.** A text field with an unavailable cursor accessor no longer causes repeated suggestion errors. Controller navigation can resume after editing. Adventure launcher checks now allow the panel to finish closing.
+- **Forever maps.** Improved level guidance, placement of the level panel and handling of cities and related map areas. The Journal tracks a page selection separately from texture loading.
+- **VR Journal.** Retains more context for restricted item use, auction listings and provider startup during combat. An emote request that has already returned no longer appears as a stalled operation. Delivery remains unverified when WoW provides no receipt.
+
 ## 1.2.1
 
 ### New features

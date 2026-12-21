@@ -18,7 +18,7 @@ env.Variables = {
 	ringGenerateall = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGenerateall)); name = 'Generate all managed rings'; desc = 'Enable automatic generation for every supported managed ring. Clear to manage them manually.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGenerateall); };
 	ringGeneratetravel = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratetravel)); name = 'Generate Travel Ring'; desc = 'Automatically update this ring. Clearing the check makes it manual.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratetravel); };
 	ringGeneratemounts = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratemounts)); name = 'Generate Mount Ring'; desc = 'Automatically update this ring. Clearing the check makes it manual.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratemounts); };
-	ringMountFavoritesOnly = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringMountFavoritesOnly)); name = 'Only favorite mounts'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringMountFavoritesOnly); };
+	ringMountFavoritesOnly = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringMountFavoritesOnly)); name = 'Only favorite mounts'; desc=CPAPI.IsCamelotVersion and 'Shows eligible mounts until you set a favorite, then only favorites.' or nil; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringMountFavoritesOnly); };
 	ringGenerateprofessions = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGenerateprofessions)); name = 'Generate Profession Ring'; desc = 'Automatically update this ring. Clearing the check makes it manual.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGenerateprofessions); };
 	ringGeneratemarkers = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratemarkers)); name = 'Generate Marker Ring'; desc = 'Automatically update this ring. Clearing the check makes it manual.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratemarkers); };
 	ringGeneratepings = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratepings)); name = 'Generate Ping Ring'; desc = 'Automatically update the Ping Ring.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratepings); };
@@ -27,7 +27,7 @@ env.Variables = {
 	ringPetLevel = _{deps = { ringPetsEnabled = true }; Data.Bool(true); name = 'Prefer higher-level pets'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetLevel); };
 	ringPetFavorites = _{deps = { ringPetsEnabled = true }; Data.Bool(true); name = 'Prefer favorites in ties'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavorites); };
 	ringPetUnique = _{deps = { ringPetsEnabled = true }; Data.Bool(true); name = 'One pet per species'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetUnique); };
-	ringPetFavoritesOnly = _{deps = { ringPetsEnabled = true }; Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly)); name = 'Only favorite pets'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly); };
+	ringPetFavoritesOnly = _{deps = { ringPetsEnabled = true }; Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly)); name = 'Only favorite pets'; desc=CPAPI.IsCamelotVersion and 'Shows eligible pets until you set a favorite, then only favorites.' or nil; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringPetFavoritesOnly); };
 	smartCommunicationRing = _{Data.Bool(true); name='Communication Ring'; desc='Show contextual chat phrases and favorites in the Smart Ring. Selecting a phrase sends it to the displayed channel.'; };
 	ringGenerateaddons = _{Data.Bool(true); name = 'Generate Addon Ring'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGenerateaddons); };
 	ringGeneratesmart = _{Data.Bool(not not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratesmart)); name = 'Generate Smart Ring'; desc = 'Automatically update this ring. Clearing the check makes it manual.'; hide = not (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.ringGeneratesmart); };
@@ -133,17 +133,22 @@ function env:GetAvailableSets(skipValidation)
 	for setID, set in pairs(data) do
 		sets[setID] = set;
 	end
+	-- The optional menu is display-only, even for an empty or manual launcher set.
+	local layer=CPAPI and CPAPI.IsCamelotVersion and CPAPI.LayerSwap
+	local include=layer and layer.Available() and layer.entries and #layer.entries>0
 	local addons=sets.Addons
+	if include and not addons then addons={[0]={}} end
 	if addons and env.DiscoverAddonButtons then
 		env.DiscoverAddonButtons()
 		local visible={}
 		for i,entry in ipairs(addons) do
-			if entry.addonButton and env.AddonButtons[entry.addonButton]
+			if entry.ring~='~LayerSwap' and (entry.addonButton and env.AddonButtons[entry.addonButton]
 				or entry.addonOverflow and #env.AddonNames>12
-				or not entry.addonButton and not entry.addonOverflow then visible[#visible+1]=entry end
+				or not entry.addonButton and not entry.addonOverflow) then visible[#visible+1]=entry end
 		end
+		if include then visible[#visible+1]=env.SecureHandlerMap.ring('~LayerSwap') end
 		if #visible==0 then sets.Addons=nil
-		elseif #visible~=#addons then visible[0]=addons[0];sets.Addons=visible end
+		elseif include or #visible~=#addons then visible[0]=addons[0];sets.Addons=visible end
 	end
 	if not sets.Addons and sets.Smart then
 		local smart=sets.Smart

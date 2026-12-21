@@ -30,7 +30,7 @@ Secure:CreateEnvironment({
 		local invertY = self:GetAttribute('axisInversion')
 
 		local trigger
-		if LAST ~= '~Communication' and LAST ~= 'ContextEmotes' and set ~= 'Smart' and not self::GetContextAttribute('state', true) then trigger = self::GetButtonsHeld() end
+		if LAST ~= '~Communication' and LAST ~= '~LayerSwap' and LAST ~= 'ContextEmotes' and set ~= 'Smart' and not self::GetContextAttribute('state', true) then trigger = self::GetButtonsHeld() end
 		self:SetAttribute(%q, trigger)
 		self:SetAttribute('state', set)
 
@@ -61,6 +61,10 @@ Secure:CreateEnvironment({
 			layers::Claim(name,'MODAL','PAD1','click',name,'AddonPrimary')
 			layers::Claim(name,'MODAL','PAD4','click',name,'AddonSecondary')
 			layers::Claim(name,'MODAL','PAD2','click',name,'AddonBack')
+		elseif set=='~LayerSwap' then
+			local name=self:GetName()
+			local back=self:GetAttribute('acceptButton')=='PAD2' and 'PAD4' or 'PAD2'
+			layers::Claim(name,'MODAL',back,'click',name,'AddonBack')
 		end
 	]]):format(env.Attributes.TriggerButton);
 	SelectionIndex = [[
@@ -70,6 +74,10 @@ Secure:CreateEnvironment({
 	]];
 	CommitAction = [[
 		local index, explicit = ...;
+		if self:GetAttribute('state')=='~LayerSwap' and not explicit then
+			self:::ClearInstantly()
+			return false
+		end
 		if not RING or not index or not RING[index] then
 			self:::ClearInstantly()
 			return false
@@ -173,7 +181,7 @@ Secure:CreateEnvironment({
 		self::DrawSelectedRing(set)
 		self:SetAttribute(trigger, nil)
 		if set ~= 'Addons' then
-			if not gear and not wardrobe and not toys and not emotes and set ~= '~Consumables' and set ~= '~Communication' then self::SetRemoveBinding(true) end
+			if not gear and not wardrobe and not toys and not emotes and set ~= '~Consumables' and set ~= '~Communication' and set ~= '~LayerSwap' then self::SetRemoveBinding(true) end
 			self::SetAcceptBinding(true, 'NestedAccept')
 		end
 		SWAP.smart = fromSmart
@@ -289,7 +297,7 @@ Secure:CreateEnvironment({
 		local key = %q;
 		local set = self:GetAttribute('state')
 		INFO[key] = index;
-		if not INFO.emotes and set ~= '~Consumables' and set ~= '~Communication' and LAST ~= 'ContextEmotes' then self:::SafeSetMetadata(set, key, index) end
+		if not INFO.emotes and set ~= '~Consumables' and set ~= '~Communication' and set ~= '~LayerSwap' and LAST ~= 'ContextEmotes' then self:::SafeSetMetadata(set, key, index) end
 	]]):format(env.Attributes.Sticky);
 	InjectStickyIndex = CPAPI.RadialStickySelection;
 	-----------------------------------------------------------
@@ -309,10 +317,10 @@ Secure:CreateEnvironment({
 			self:SetAttribute('stick', stick)
 			self:::OnNestedStickChanged(stick)
 		end
-		if set ~= '~Consumables' and set ~= '~Communication' and button ~= 'ContextEmotes' then self:::CheckCursorInfo(set)
+		if set ~= '~Consumables' and set ~= '~Communication' and set ~= '~LayerSwap' and button ~= 'ContextEmotes' then self:::CheckCursorInfo(set)
 		else self:SetAttribute('removeButtonBlocked',true) end
 		self::DrawSelectedRing(set)
-		if set ~= '~Consumables' and set ~= '~Communication' and set ~= 'Addons' and button ~= 'ContextEmotes' then self::SetRemoveBinding(true) end
+		if set ~= '~Consumables' and set ~= '~Communication' and set ~= '~LayerSwap' and set ~= 'Addons' and button ~= 'ContextEmotes' then self::SetRemoveBinding(true) end
 		if switching then
 			self:::PresentSecondary()
 			self:::RefreshOpeningHighlight()
@@ -386,6 +394,16 @@ Secure:CreateEnvironment({
 			self:SetAttribute('discardRelease', nil)
 		end
 		if down and self:IsShown() then SWAP.pressIndex=self::SelectionIndex() end
+		if button=='AddonBack' and self:GetAttribute('state')=='~LayerSwap' then
+			if not down then
+				SWAP.pressIndex=nil
+				self:::OnSelection(true)
+			local switched=self::SwitchRing('Addons')
+			self:::OnSelection(false)
+			if not switched then self::Disable() end
+			end
+			return
+		end
 		if self:GetAttribute('state')=='Addons' and (button=='AddonPrimary' or button=='AddonSecondary' or button=='AddonBack') then
 			if down then return end
 			if button=='AddonBack' and SWAP.smart then
@@ -396,7 +414,19 @@ Secure:CreateEnvironment({
 				SWAP.pressIndex=nil
 				if boundary then return end
 				if not index and button=='AddonPrimary' and SWAP.smart then index=INFO.acceptIndex end
-				if index and RING and RING[index] then INFO.acceptIndex=index;self:::RememberNested(index); self:::CallCustom(index,button=='AddonSecondary' and 'addonSecondary' or 'addonPrimary') end
+				if index and RING and RING[index] then
+					INFO.acceptIndex=index
+					self:::RememberNested(index)
+					if RING[index].ring=='~LayerSwap' then
+						if button=='AddonPrimary' then
+						self:::OnSelection(true)
+						self::SwitchRing('~LayerSwap')
+						self:::OnSelection(false)
+					end
+						return
+					end
+					self:::CallCustom(index,button=='AddonSecondary' and 'addonSecondary' or 'addonPrimary')
+				end
 				self::Disable()
 			end
 			return
@@ -428,7 +458,7 @@ Secure:CreateEnvironment({
 			end
 			return
 		end
-		local baseHold = button ~= '~Communication' and button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self:GetAttribute('pressAndHold')
+		local baseHold = button ~= '~Communication' and button ~= '~LayerSwap' and button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self:GetAttribute('pressAndHold')
 		if self:IsShown() and (SWAP.state or LAST ~= button) then
 			if (baseHold and down) or (not baseHold and not down) then
 				self::Enable(button, self:GetAttribute('stickySelect'), baseHold)
@@ -436,7 +466,7 @@ Secure:CreateEnvironment({
 			return
 		end
 		local stickySelect = self::GetContextAttribute(%q)
-		local pressAndHold = button ~= '~Communication' and button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self::GetContextAttribute(%q)
+		local pressAndHold = button ~= '~Communication' and button ~= '~LayerSwap' and button ~= 'ContextEmotes' and button ~= 'Smart' and button ~= 'Addons' and self::GetContextAttribute(%q)
 
 		if pressAndHold then
 			self::Hold(button, down, stickySelect, pressAndHold)
@@ -501,6 +531,14 @@ function Secure:QueueRefresh()
 	end
 end
 
+if CPAPI.IsCamelotVersion then
+	function CPAPI.RankSets(refresh)
+		if not env.IsDataReady then return end
+		if refresh then Secure:QueueRefresh() end
+		return Secure.Data, Secure.Shared
+	end
+end
+
 function Secure:CallCustom(index, func)
 	local widget = self:GetObjectByIndex(index)
 	if widget and widget.RunCustom then
@@ -558,6 +596,9 @@ if ConsolePortEquipmentSetRing and env.EquipmentSets then
 end
 if ConsolePortCommunicationRing then
 	Secure:Hook(ConsolePortCommunicationRing,'OnClick',[[control::Main('~Communication',false)]])
+end
+if CPAPI.IsCamelotVersion then
+	db:RegisterCallback('OnLayerSwapReady',function() Secure:QueueRefresh() end)
 end
 local communicationDirty=true
 local contextKey,contextChannel
@@ -661,13 +702,21 @@ local function smartView(set,communication)
 	local function add(action,original)
 		entries[#entries+1]={action=action,original=original,rank=orderRank[tostring(action.ring)] or 13,sequence=#entries+1}
 	end
-	for i,action in ipairs(set) do if action.ring~='~Equipment' then add(action,i) end end
+	for i,action in ipairs(set) do
+  local duplicate=action.autoassigned and (tonumber(action.collectionToy or action.item or action.campItem)==211527 or tostring(action.item or action.link):match('item:211527%f[%D]'))
+  if not duplicate and action.ring~='~Equipment' and action.ring~='~LayerSwap' then add(action,i) end
+ end
 	local function generated(id) add(env.SecureHandlerMap.ring(id)) end
 	if env.Wardrobe and #env.Wardrobe.pages>0 then generated('~Wardrobe') end
 	if env.Toys and #env.Toys.pages>0 then generated('~Toys') end
 	if env.Consumables and #env.Consumables>0 then generated('~Consumables') end
 	if ConsolePortContextEmotes then generated('~ContextEmotes') end
 	if #communication>0 then generated('~Communication') end
+	if env.LayerSwapEntries then
+		local linked=false
+		for _,entry in ipairs(entries) do if entry.action.ring=='Addons' then linked=true;break end end
+		if not linked then generated('Addons') end
+	end
 	if env.EquipmentSets and #env.EquipmentSets.pages>0 then generated('~Equipment') end
 	table.sort(entries,function(a,b)
 		if a.rank==b.rank then return a.sequence<b.sequence end
@@ -679,7 +728,12 @@ local function smartView(set,communication)
 		if entry.original then display[entry.original]=i end
 		local id=entry.action.ring and tostring(entry.action.ring) or 'action'
 		if lastDisplayOrder[i]~=id then changed=true; lastDisplayOrder[i]=id end
-		entries[i]=entry.action
+		if entry.action.ring then
+   local copy={}
+   for k,v in pairs(entry.action) do copy[k]=v end
+   copy.smartCategory=true
+   entries[i]=copy
+  else entries[i]=entry.action end
 	end
 	if changed then
 		for i=#lastDisplayOrder,#entries+1,-1 do lastDisplayOrder[i]=nil end
@@ -692,7 +746,20 @@ function Secure:RefreshAll()
 	if InCombatLockdown() then return db:RunSafeKey(self,self.RefreshAll,self) end
 	if not env.IsDataReady then return end
 	local sets=env:GetAvailableSets()
-	local toys=env.Toys
+	-- Project the owned bag without writing to a player's sets.
+ local utility=sets[CPAPI.DefaultRingSetID]
+ if utility and C_Item and C_Item.GetItemCount and (C_Item.GetItemCount(211527)>0 or PlayerHasToy and PlayerHasToy(211527)) then
+  local shown,exists={[0]=utility[0]},false
+  for _,row in ipairs(utility) do
+   local bag=tonumber(row.collectionToy or row.travelToy or row.item or row.campItem)==211527 or tostring(row.item or row.link):match('item:211527%f[%D]')
+   if not bag or not row.autoassigned then shown[#shown+1]=row;exists=exists or bag end
+  end
+  if not exists then
+   shown[#shown+1]={type='item',item='item:211527',collectionToy=PlayerHasToy and PlayerHasToy(211527) and 211527 or nil}
+  end
+  sets[CPAPI.DefaultRingSetID]=shown
+ end
+ local toys=env.Toys
 	local keep=toys and not toys:Prepare(sets) and toys.secureSize
 	self:ClearAllActions(keep)
 	self.selectionEntries={}
@@ -717,8 +784,11 @@ function Secure:RefreshAll()
 		end
 	end
 	env.CommunicationEntries=entries
+	local layer=CPAPI.IsCamelotVersion and CPAPI.LayerSwap
+	env.LayerSwapEntries=layer and layer.Available() and layer.entries and #layer.entries>0 and layer.entries or nil
 	self.folioIndex=nil
-	local numButtons = 0;
+	local books={}
+ local numButtons = 0;
 	for setID, set in db.table.spairs(sets) do
 		local metadata = set[env.Attributes.MetadataIndex]
 		local key=singletonKeys[setID]
@@ -735,7 +805,24 @@ function Secure:RefreshAll()
 			metadata[key]=self.smartDisplay[metadata[key]]
 			self.smartSticky=metadata[key]
 		end
-		self:AddSecureMetadata(setID, metadata)
+		if CPAPI.IsCamelotVersion and #set>12 and (setID=='Mounts' or setID=='BattlePets') and
+     ConsolePortManagedRings and ConsolePortManagedRings[setID=='Mounts' and 'mounts' or 'pets'] then
+   local book={pages={}}
+   local prefix='~'..setID
+   local first={}
+   for i,action in ipairs(set) do
+    local j=math.ceil(i/10)
+    book.pages[j]=book.pages[j] or {}
+    table.insert(book.pages[j],action)
+   end
+   books[prefix]=book
+   for _,a in ipairs(book.pages[1]) do first[#first+1]=a end
+   local more=env.SecureHandlerMap.ring(prefix..2)
+   more.page,more.pageStep,more.totalPages=2,1,#book.pages
+   first[#first+1]=more
+   set=first
+  end
+  self:AddSecureMetadata(setID, metadata)
 		for i,action in ipairs(set) do self:AddSecureAction(setID,i,action) end
 		local count=#set
 		if setID==CPAPI.DefaultRingSetID and env.GetFolioInfo and env.GetFolioInfo() then
@@ -744,6 +831,11 @@ function Secure:RefreshAll()
 			self.folioIndex=count
 		end
 		numButtons=math.max(numButtons,count)
+	end
+	if env.LayerSwapEntries then
+		self:AddSecureMetadata('~LayerSwap',{})
+		for i,entry in ipairs(env.LayerSwapEntries) do self:AddSecureAction('~LayerSwap',i,entry) end
+		numButtons=math.max(numButtons,#env.LayerSwapEntries)
 	end
 	if #entries>0 then
 		self:AddSecureMetadata('~Communication',{})
@@ -774,6 +866,7 @@ function Secure:RefreshAll()
 		local size=0
 		for i,rows in ipairs(w.pages) do
 			local set=prefix..i
+   if not books[prefix] or i>1 then
 			self:AddSecureMetadata(set,{})
 			for j,action in ipairs(rows) do self:AddSecureAction(set,j,action) end
 			local n=#rows
@@ -783,15 +876,21 @@ function Secure:RefreshAll()
 					local action=env.SecureHandlerMap.ring(prefix..(i+step))
 					action.page=i+step
 					action.pageStep=step
+      if books[prefix] then
+       action.totalPages=#w.pages
+       if i+step==1 then action.ring=prefix:sub(2) end
+      end
 					self:AddSecureAction(set,n,action)
 				end
 			end
 			size=math.max(size,n)
+   end
 		end
 		numButtons=math.max(numButtons,size)
 		return size
 	end
-	if toys then
+	for prefix,book in pairs(books) do installPages(book,prefix) end
+ if toys then
 		if keep then
 			for i=1,keep do self:TryAcquireRegistered(i) end
 			numButtons=math.max(numButtons,keep)

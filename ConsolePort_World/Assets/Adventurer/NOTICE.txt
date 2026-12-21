@@ -1,0 +1,4 @@
+ForeverReference.lua is a separate GPL-2.0 data compilation. The complete editable data is shipped in that file. Modified 20 December 2026 for ID-based lookup and grouping. No third-party execution code or artwork is included.
+Dungeon, raid, profession and faction records derived from AtlasLoot Forever Edition by Freezz 1.0.4. https://www.curseforge.com/wow/addons/atlasloot-forever-edition/files/10432918
+Skill thresholds and recipe associations derived from Forever Atlas 1.0.53 by the Forever Atlas project and AtlasLootClassic contributors. https://www.curseforge.com/wow/addons/forever-atlas/files/9014455
+Upstream credits include Lag, Daviesh, Arith, Cellelach, Asurn, Pernicus and Dynaletik. See COPYING.txt for redistribution terms and disclaimer. Other files retain their own notices.

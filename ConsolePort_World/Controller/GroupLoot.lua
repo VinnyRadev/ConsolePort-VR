@@ -139,7 +139,7 @@ function LootSlot:OnEnter()
 	GameTooltip:SetOwner(self, 'ANCHOR_BOTTOMRIGHT')
 	if self.rollID then
 		GameTooltip:SetLootRollItem(self.rollID)
-		GameTooltip_ShowCompareItem(GameTooltip)
+		if not db('manualComparison') or IsShiftKeyDown() then GameTooltip_ShowCompareItem(GameTooltip) end
 		if ( not self.rolled ) then
 			local lines = {};
 			if self.canGreed then

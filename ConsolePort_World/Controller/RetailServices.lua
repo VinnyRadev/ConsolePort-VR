@@ -4,20 +4,207 @@ local frame
 local health = CPAPI.JournalHealth
 local function mark(id,...) if health then health.Attempt(id,...) end end
 local function enabled(key)
+ if key:match('^skipService') or key=='manualComparison' or key=='travelTimers' then return db(key) end
 	return (CPAPI.IsRetailVersion or CPAPI.ForeverFeatures[key]) and db(key)
 end
 
-local function merchant()
-	if not (enabled('retailGuildRepair') or enabled('retailPersonalRepair')) or not CanMerchantRepair() then return end
-	local cost, possible = GetRepairAllCost()
-	if not possible or cost <= 0 then return end
-	if enabled('retailGuildRepair') and CanGuildBankRepair() then
-		local limit = GetGuildBankWithdrawMoney()
-		if limit and (limit == -1 or limit >= cost) and (GetGuildBankMoney() or 0) >= cost then
-			mark('repair'); return RepairAllItems(true)
-		end
+-- Service gossip uses the existing dialogue owner. The master control only
+-- writes the individual settings when explicitly clicked in Settings.
+local kinds={'Vendor','Banker','Trainer','TaxiNode','Auctioneer','StableMaster','GuildBanker','GuildTabardVendor','BattleMaster'}
+local icons={[132060]=1,[132050]=2,[132058]=3,[132057]=4,[528409]=5,[132056]=8,[132051]=9}
+local nativeTypes={'Vendor','Banker','Trainer','Taxinode','Auctioneer','Stablemaster','GuildBanker','GuildTabardVendor','Battlemaster'}
+local updating,anyService,pending,optionLock
+local function report(phase,expected,observed,detail)
+ if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('serviceGossip',phase,expected,observed,detail) end
+end
+local serviceMask
+local function updateServices(want)
+ if updating then return end
+ local all,mask=true,0
+ anyService=false
+ for i,key in ipairs(kinds) do
+  if db('skipService'..key) then anyService=true;mask=mask+2^(i-1) else all=false end
+ end
+ if not not db('skipServiceAll')~=all then db('Settings/skipServiceAll',all) end
+ if serviceMask~=mask or want~=nil then
+  local expected=want==nil and mask or (want and 511 or 0)
+  local ok=mask==expected and (not not db('skipServiceAll'))==all
+  if CPAPI.JournalCheckpoint then
+   pcall(CPAPI.JournalCheckpoint,'servicePrefs',ok and 'observed' or 'mismatch',expected,mask,
+    want~=nil and 'All readback' or serviceMask and 'service change' or 'initial readback')
+  end
+  serviceMask=mask
+ end
+end
+function CPAPI.SetAllServices(value)
+ if CPAPI.JournalCheckpoint then pcall(CPAPI.JournalCheckpoint,'servicePrefs','attempt','All',value) end
+ updating=true
+ for _,key in ipairs(kinds) do db('Settings/skipService'..key,value) end
+ updating=nil
+ updateServices(value)
+ if CPAPI.SyncServiceEvents then CPAPI.SyncServiceEvents() end
+end
+-- DB2 GossipNPCOption.GossipIndex 71427 / 71423, dedicated stable and guild service rows only.
+local guildOrStable=CPAPI.IsCamelotVersion and {[96795]=6,[97653]=6,[98194]=6,[98694]=6,[125095]=6,[143611]=6,[143802]=6} or {[31653]=6,[31938]=6,[32693]=6,[34336]=6,[34632]=6,[35516]=6,[35762]=6,[36086]=6,[36256]=6,[36266]=6,[36378]=6,[36420]=6,[36421]=6,[36803]=6,[37314]=6,[38800]=6,[40221]=6,[43099]=6,[44940]=6,[44942]=7,[47840]=6,[53962]=6,[31191]=6,[32606]=6,[33650]=6,[35183]=6,[36816]=6,[39494]=6,[40816]=6,[40819]=6,[40822]=6,[40825]=6,[40828]=6,[41042]=6,[41278]=6,[41341]=6,[41592]=6,[41610]=6,[41825]=6,[42738]=6,[43001]=6,[43128]=6,[43544]=6,[44963]=6,[47782]=6,[48011]=6,[48034]=6,[48407]=6,[48568]=6,[49477]=6,[49523]=6,[49528]=6,[49530]=6,[50625]=6,[51753]=6,[52666]=6,[53355]=6,[53950]=6,[54427]=6,[55229]=6,[104166]=6,[104175]=6,[54984]=6,[55628]=6,[56146]=6,[107383]=6,[107785]=6,[107786]=6,[107993]=7,[122710]=6,[131399]=6,[133307]=6,[135642]=6,[137132]=6,[141659]=6}
+local function identify(o)
+ local icon=icons[o.icon]
+ local t=o.gossipNpcOption
+ local e=Enum and Enum.GossipNpcOption
+ if t and e then
+  for i,v in ipairs(nativeTypes) do
+   if e[v]==t then return (not icon or icon==i or i==7 and icon==2) and kinds[i] or nil end
+  end
+  return
+ end
+ if o.overrideIconID and o.overrideIconID~=0 and o.overrideIconID~=o.icon then return end
+ local special=o.gossipOptionID and guildOrStable[o.gossipOptionID]
+ if special and (not icon or special==7 and icon==2) then return kinds[special] end
+ return kinds[icon]
+end
+function CPAPI.ServiceOnly(key)
+ return pending and pending.key==key and GetTime()-pending.start<=5
+end
+-- A gossip request owns selection only. Wait for the real merchant event and visible buy tab.
+function CPAPI.MerchantWindowReady()
+ if not CPAPI.IsMerchantAvailable or not MerchantFrame or not MerchantFrame:IsShown() then return false end
+ if pending and pending.key=='Vendor' then
+  if not pending.observed then report('observed','Vendor','MERCHANT_SHOW','merchant visit') end
+  pending=nil
+ end
+ return true
+end
+local function receipt(id)
+ if not pending or not Enum.PlayerInteractionType then return end
+ local key=pending.key
+ local n=Enum.PlayerInteractionType
+ if id and (id==n[key] or key=='Vendor' and id==n.Merchant) then
+  pending.observed=true
+  report('observed',key,id,'native interaction opened')
+ end
+end
+local function service(api,npc)
+ if not api or not api.GetOptions then return end
+ local opts=api.GetOptions()
+ if not opts or not opts[1] then return end
+ local key=identify(opts[1])
+ if opts[2] and (key or anyService) then report('preserved','one choice',#opts,'ambiguous');return true end
+ local o=opts[1]
+ if not key then
+  if anyService and (o.icon~=132053 or o.overrideIconID and o.overrideIconID~=0 or o.gossipNpcOption and o.gossipNpcOption~=0) then
+   report('unverified','service',CPAPI.Scrub(o.icon),'unknown or override');return true
+  end
+  return
+ end
+ if not db('skipService'..key) or not npc or InCombatLockdown() then return true end
+ if pending and pending.npc~=npc then pending=nil end
+ if pending and pending.key==key and (key=='Banker' or key=='Vendor') and optionLock==nil then
+  -- A new conversation can start before the old observation window expires.
+  if not pending.observed then report('unverified',key,'previous visit ended') end
+  pending=nil
+ end
+ if pending or optionLock==npc then return true end
+ local active=api.GetActiveQuests and api.GetActiveQuests()
+ local total=api.GetNumActiveQuests and api.GetNumActiveQuests()
+ if not active or not total or total~=#active or not api.GetNumAvailableQuests or api.GetNumAvailableQuests()~=0 then
+  report('preserved',key,'quest or incomplete data');return true
+ end
+ for _,q in ipairs(active) do
+  if q.isComplete~=false then report('preserved',key,'complete or unknown quest');return true end
+ end
+ if o.status~=Enum.GossipOptionStatus.Available or (o.spellID and o.spellID~=0) or o.failureDescription and o.failureDescription~=''
+  or next(o.rewards or {}) or o.cost and o.cost~=0 or o.confirmation or o.flags and o.flags~=0 then
+  report('preserved',key,'unavailable or restricted');return true
+ end
+ local fn,id
+ if o.gossipOptionID and api.SelectOption then fn,id=api.SelectOption,o.gossipOptionID
+ else fn,id=api.SelectOptionByIndex,o.orderIndex end
+ if not fn or not id then report('unverified',key,'no native selection');return true end
+ local op={key=key,npc=npc,start=GetTime()}
+ pending,optionLock=op,npc
+ report('attempt',key,id,'sole option')
+ local ok,result=pcall(fn,id)
+ if not ok or result==false then
+  pending=nil;report('rejected',key,id,'native selection');return true
+ end
+ C_Timer.After(5,function()
+  if pending==op then
+   if not op.observed then report('incomplete',key,id,'no matching interaction observed') end
+   pending=nil
+  end
+ end)
+ return true
+end
+
+-- Per-visit ownership. Do not mix a repair debit with pending vendor proceeds.
+local repairVisit
+local function receiptNote(operation,state,detail,value)
+	if CPAPI.JournalCheckpoint then pcall(CPAPI.JournalCheckpoint,operation,state,detail,value) end
+end
+local function damage()
+	if not GetInventoryItemDurability then return end
+	local missing,observed=0,false
+	for i=1,19 do
+		local current,maximum=GetInventoryItemDurability(i)
+		if current and maximum then missing=missing+maximum-current; observed=true end
 	end
-	if enabled('retailPersonalRepair') and GetMoney() >= cost then mark('repair'); RepairAllItems(false) end
+	return observed and missing or nil
+end
+local function checkRepair()
+	local v=repairVisit
+	if not v or v.done or InCombatLockdown() or CPAPI.ServiceOnly('Vendor') then return end
+	if not MerchantFrame or not MerchantFrame:IsShown() or MerchantFrame.selectedTab and MerchantFrame.selectedTab~=1 then return end
+ if InRepairMode and InRepairMode() then return end
+	if CPAPI.MerchantSalePending and CPAPI.MerchantSalePending() then return end
+	if not (enabled('retailGuildRepair') or enabled('retailPersonalRepair')) then return end
+ if not CanMerchantRepair() then
+  if not v.reason then v.reason='no repair service';receiptNote('repair','ineligible',v.reason) end
+  return
+ end
+	local cost,possible=GetRepairAllCost()
+	if v.sent then
+		local now=damage()
+		if cost==0 and now and v.before and now<v.before then
+			v.done=true
+			local paid=not v.guild and v.balance-GetMoney()==v.cost
+			receiptNote('repair','observed',paid and 'durability and debit' or 'durability improved, payer unverified',v.cost)
+		end
+		return
+	end
+	if not possible or not cost or cost<=0 then
+  local reason=cost==0 and 'no repair cost' or 'cost unavailable'
+  if v.reason~=reason then v.reason=reason;receiptNote('repair','ineligible',reason,cost) end
+  return
+ end
+	local guild=false
+	if enabled('retailGuildRepair') and CanGuildBankRepair and CanGuildBankRepair() then
+		local limit=GetGuildBankWithdrawMoney()
+		guild=limit and (limit==-1 or limit>=cost) and (GetGuildBankMoney() or 0)>=cost or false
+	end
+	if not guild and (not enabled('retailPersonalRepair') or GetMoney()<cost) then
+		if v.reason~='funds or payer' then v.reason='funds or payer';receiptNote('repair','ineligible',v.reason,cost) end;return
+	end
+	v.sent,v.before,v.balance,v.cost,v.guild=true,damage(),GetMoney(),cost,guild
+	mark('repair')
+	local diary=env and env.Adventure and env.Adventure.Chronicle
+	if not guild and diary and diary.PersonalRepair then pcall(diary.PersonalRepair,cost) end
+	receiptNote('repair','requested',guild and 'guild' or 'personal',cost)
+	local ok,result=pcall(RepairAllItems,guild)
+	if not ok or result==false then v.done=true;receiptNote('repair','rejected','native repair')
+ else RunNextFrame(function() if repairVisit==v and not v.done then checkRepair() end end) end
+end
+CPAPI.AfterMerchantSale=checkRepair
+local function merchant()
+	if repairVisit then return end
+	local visit={}
+	repairVisit=visit
+	RunNextFrame(function() if visit==repairVisit then checkRepair() end end)
+end
+local function merchantClosed()
+	if repairVisit and not repairVisit.done then
+  if repairVisit.sent then receiptNote('repair','unverified','visit ended')
+  elseif not repairVisit.reason then receiptNote('repair','unverified','closed before readiness') end
+ end
+	repairVisit=nil
 end
 
 local function safeQuest()
@@ -25,8 +212,12 @@ local function safeQuest()
 		and GetNumQuestCurrencies and GetNumQuestCurrencies() == 0 and GetQuestMoneyToGet and GetQuestMoneyToGet() == 0
 end
 local dialogueUnit, dialogueTime, visited, dialogueSteps
+local gossipTicket
 local function gossip(completedOnly)
-	if IsShiftKeyDown() then return end
+	if IsShiftKeyDown() then
+		if anyService then report('preserved','dialogue','Shift') end
+		return
+	end
 	local api = C_GossipInfo
 	local npc = CPAPI.Scrub(UnitGUID('npc'))
 	local now = GetTime()
@@ -34,6 +225,38 @@ local function gossip(completedOnly)
 		dialogueUnit, visited, dialogueSteps = npc, {}, 0
 	end
 	dialogueTime = now
+	if not completedOnly and (db('skipServiceBanker') or db('skipServiceVendor')) and api and api.GetOptions then
+  local opts=api.GetOptions()
+  local kind=opts and opts[1] and identify(opts[1])
+  -- An NPC can have quests and no service choices at all.
+  if (not opts or not opts[1]) and enabled('retailQuestTurnIn') and api.GetActiveQuests then
+   for _,quest in ipairs(api.GetActiveQuests() or {}) do
+    if quest.isComplete and quest.questID and not visited[quest.questID] then
+     gossipTicket=nil
+     return gossip(true)
+    end
+   end
+  end
+  if not opts or not opts[1] or (kind=='Banker' or kind=='Vendor') and (not npc or opts[1].status==nil or not api.GetActiveQuests or not api.GetActiveQuests()
+   or api.GetNumActiveQuests and api.GetNumActiveQuests()==nil or api.GetNumAvailableQuests and api.GetNumAvailableQuests()==nil) then
+   report('waiting',kind or 'service','gossip initialization')
+   if not gossipTicket then
+    local ticket={}
+    gossipTicket=ticket
+    RunNextFrame(function()
+     if gossipTicket~=ticket then return end
+     gossipTicket=nil
+     if InCombatLockdown() or IsShiftKeyDown() then return end
+     local live=CPAPI.Scrub(UnitGUID('npc'))
+     local current=api.GetOptions()
+     local target=current and current[1] and identify(current[1])
+     if live and (not npc or live==npc) and (not kind or kind==target) and (target=='Banker' or target=='Vendor') then service(api,live) end
+    end)
+   end
+   return
+  end
+ end
+ if not completedOnly and (anyService or enabled('retailSingleGossip')) and service(api,npc) then return end
 	if enabled('retailQuestTurnIn') then
 		for _, quest in ipairs(api.GetActiveQuests() or {}) do
 			if quest.isComplete and quest.questID and not visited[quest.questID] then
@@ -43,7 +266,8 @@ local function gossip(completedOnly)
 			end
 		end
 	end
-	if completedOnly == true or dialogueSteps >= 6 or not enabled('retailSingleGossip') or api.GetNumAvailableQuests() + api.GetNumActiveQuests() > 0 then return end
+	if completedOnly == true or dialogueSteps >= 6 or not enabled('retailSingleGossip') or not api.GetNumAvailableQuests or not api.GetNumActiveQuests
+		or api.GetNumAvailableQuests()~=0 or api.GetNumActiveQuests()~=0 then return end
 	local option
 	for _, candidate in ipairs(api.GetOptions() or {}) do
 		if candidate.status == Enum.GossipOptionStatus.Available then
@@ -54,6 +278,13 @@ local function gossip(completedOnly)
 	if not option or (option.failureDescription and option.failureDescription ~= '')
 		or option.spellID or next(option.rewards or {}) then return end
 	local ordinaryText = option.icon and GetFileIDFromPath and option.icon == GetFileIDFromPath('Interface\\GossipFrame\\GossipGossipIcon.blp')
+	-- A native "sole option" hint cannot override an ambiguous service or a cost.
+	if option.overrideIconID and option.overrideIconID~=0 or option.gossipNpcOption and option.gossipNpcOption~=0
+		or option.cost and option.cost~=0 or option.confirmation or option.flags and option.flags~=0
+		or option.icon and option.icon~=132053 and not ordinaryText then
+		report('preserved','dialogue','ambiguous or restricted')
+		return
+	end
 	if not option.selectOptionWhenOnlyOption and not ordinaryText then return end
 	local id = option.gossipOptionID or option.orderIndex
 	if not id or (not option.gossipOptionID and not api.SelectOptionByIndex) then return end
@@ -322,12 +553,30 @@ end
 
 local bankOpen
 local function depositReagents(visit)
+	if visit.queued or visit.sent or not enabled('retailDepositReagents') then return end
+	visit.queued=true
 	RunNextFrame(function()
+		visit.queued=nil
 		local api = C_Bank
 		local bankType = Enum.BankType and Enum.BankType.Character
-		if bankOpen ~= visit or not enabled('retailDepositReagents') or InCombatLockdown() or IsShiftKeyDown() then return end
+		if bankOpen ~= visit or visit.sent or not enabled('retailDepositReagents') or InCombatLockdown() or IsShiftKeyDown() then return end
 		if api and bankType and api.CanUseBank and api.CanUseBank(bankType) and api.AutoDepositItemsIntoBank then
-			mark('deposit'); api.AutoDepositItemsIntoBank(bankType)
+			if GetCursorInfo() then return end
+			if BankFrame and BankFrame.IsShown and not BankFrame:IsShown() then return end
+			visit.sent=true
+			visit.before={}
+			if C_Container and C_Container.GetContainerNumSlots and C_Item.GetItemCount then
+				for bag=0,NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4 do
+					for slot=1,C_Container.GetContainerNumSlots(bag) do
+						local id=C_Container.GetContainerItemID and C_Container.GetContainerItemID(bag,slot)
+						if id and not visit.before[id] then visit.before[id]={C_Item.GetItemCount(id),C_Item.GetItemCount(id,true)} end
+					end
+				end
+			end
+			mark('deposit')
+			receiptNote('deposit','requested','character bank')
+			local ok,result=pcall(api.AutoDepositItemsIntoBank,bankType)
+			if not ok or result==false then visit.rejected=true;visit.before=nil;receiptNote('deposit','rejected','native deposit') end
 		end
 	end)
 end
@@ -335,7 +584,7 @@ end
 -- One pass per Warband Bank visit. Recheck the exact stack and the active
 -- destination immediately before each move; leave refundable items for the player.
 local bankGeneration, accountVisit = 0, false
-local hookedPanel
+local hookedPanel,hookedBank
 local function endAccountVisit()
 	if accountVisit then
 		accountVisit = false
@@ -385,11 +634,19 @@ local function checkAccountBank()
 	moveNext()
 end
 local function bankOpened()
-	if bankOpen then return end
-	bankOpen = {}
+ if pending and pending.key=='Banker' then
+  if not pending.observed then report('observed','Banker','BANKFRAME_OPENED','bank visit') end
+  pending=nil
+ end
+	if bankOpen or not (enabled('retailDepositReagents') or enabled('retailDepositWarbound')) then return end
+ bankOpen = {}
 	depositReagents(bankOpen)
 	local panel = BankFrame and BankFrame.BankPanel
-	if panel and panel.SetBankType and hookedPanel ~= panel then
+	if BankFrame and BankFrame.HookScript and not hookedBank then
+  hookedBank=true
+  BankFrame:HookScript('OnShow',function() if bankOpen then depositReagents(bankOpen) end end)
+ end
+ if panel and panel.SetBankType and hookedPanel ~= panel then
 		hookedPanel = panel
 		hooksecurefunc(panel,'SetBankType',function()
 			if not bankOpen then return end
@@ -398,7 +655,26 @@ local function bankOpened()
 	end
 	RunNextFrame(checkAccountBank)
 end
+local function bankReady()
+	local v=bankOpen
+	if not v then return end
+	if not v.sent then depositReagents(v)
+	elseif v.before and not v.observed then
+		for id,prior in pairs(v.before) do
+			local bags,total=C_Item.GetItemCount(id),C_Item.GetItemCount(id,true)
+			if bags and prior[1] and prior[2] and bags<prior[1] and total==prior[2] then
+				v.observed=true;v.before=nil
+				receiptNote('deposit','observed','bag decrease and bank increase',id)
+				break
+			end
+		end
+	end
+end
 local function bankClosed()
+	if bankOpen and not bankOpen.sent and enabled('retailDepositReagents') then
+  receiptNote('deposit','unverified','bank closed before eligible dispatch')
+ end
+ if bankOpen and bankOpen.sent and not bankOpen.rejected and not bankOpen.observed then receiptNote('deposit','unverified','no paired counts') end
 	bankOpen = nil
 	endAccountVisit()
 end
@@ -548,14 +824,16 @@ local actions = {
 	end,
 	PLAYER_REGEN_ENABLED = function() queueMail() end,
 	MAIL_CLOSED = closeMail,
-	BANK_TABS_CHANGED = function() if bankOpen then RunNextFrame(checkAccountBank) end end,
+	BANK_TABS_CHANGED = function() if bankOpen then bankReady();RunNextFrame(checkAccountBank) end end,
+	BAG_UPDATE_DELAYED=bankReady, PLAYERBANKSLOTS_CHANGED=bankReady,
 	BANKFRAME_OPENED = bankOpened,
 	BANKFRAME_CLOSED = bankClosed,
 	PLAYER_DEAD = releasePvP,
 	QUEST_ACCEPT_CONFIRM = acceptSharedQuest,
 	LOOT_CLOSED = invalidateLoot,
 	READY_CHECK = function() if ConfirmReadyCheck and not IsShiftKeyDown() then mark('ready'); ConfirmReadyCheck(true) end end,
-	MERCHANT_SHOW = merchant, QUEST_GREETING = greeting, GOSSIP_SHOW = function() gossip() end, RESURRECT_REQUEST = function() resurrect(false) end,
+	MERCHANT_SHOW = merchant, MERCHANT_CLOSED=merchantClosed, MERCHANT_UPDATE=checkRepair,
+	UPDATE_INVENTORY_DURABILITY=checkRepair, QUEST_GREETING = greeting, GOSSIP_SHOW = function() gossip() end, RESURRECT_REQUEST = function() resurrect(false) end,
 	QUEST_PROGRESS = function() if safeQuest() and IsQuestCompletable() then mark('questProgress'); CompleteQuest() end end,
 	QUEST_COMPLETE = rewardQuest,
 	QUEST_TURNED_IN = function(id)
@@ -573,13 +851,13 @@ local settings = {
 	retailGroupSummon = {'CONFIRM_SUMMON'},
 	hideTalkingHead = {'TALKINGHEAD_REQUESTED'},
 	retailDepositWarbound = {'BANKFRAME_OPENED','BANKFRAME_CLOSED','BANK_TABS_CHANGED'},
-	retailDepositReagents = {'BANKFRAME_OPENED','BANKFRAME_CLOSED'},
+	retailDepositReagents = {'BANKFRAME_OPENED','BANKFRAME_CLOSED','BANK_TABS_CHANGED','BAG_UPDATE_DELAYED','PLAYERBANKSLOTS_CHANGED'},
 	retailReleasePvP = {'PLAYER_DEAD'},
 	retailAcceptReady = {'READY_CHECK'},
 	retailCollectMail = {'MAIL_SHOW','MAIL_INBOX_UPDATE','MAIL_CLOSED','MAIL_SUCCESS','MAIL_FAILED','PLAYER_REGEN_ENABLED'},
 	retailShareAccept = {'QUEST_ACCEPT_CONFIRM'},
 	retailBindOnLoot = {'LOOT_CLOSED'},
-	retailGuildRepair = {'MERCHANT_SHOW'}, retailPersonalRepair = {'MERCHANT_SHOW'},
+	retailGuildRepair = {'MERCHANT_SHOW','MERCHANT_CLOSED','MERCHANT_UPDATE','UPDATE_INVENTORY_DURABILITY'}, retailPersonalRepair = {'MERCHANT_SHOW','MERCHANT_CLOSED','MERCHANT_UPDATE','UPDATE_INVENTORY_DURABILITY'},
 	retailQuestTurnIn = {'GOSSIP_SHOW','QUEST_GREETING','QUEST_PROGRESS','QUEST_COMPLETE','QUEST_FINISHED','QUEST_TURNED_IN'}, retailSingleGossip = {'GOSSIP_SHOW'},
 	retailResurrect = {'RESURRECT_REQUEST'},
 }
@@ -602,10 +880,34 @@ if CPAPI.IsCamelotVersion then
 	end
 	if not next(settings) and not CPAPI.ForeverFeatures.retailTransmogDiscount then return end
 end
+for _,kind in ipairs(kinds) do
+ settings['skipService'..kind]={'GOSSIP_SHOW','GOSSIP_CLOSED','PLAYER_INTERACTION_MANAGER_FRAME_SHOW'}
+ if kind=='Banker' then table.insert(settings.skipServiceBanker,'BANKFRAME_OPENED') end
+end
+local function interaction(id)
+ receipt(id)
+ if id and Enum.PlayerInteractionType and id==Enum.PlayerInteractionType.Banker and bankOpen and not InCombatLockdown() then bankReady() end
+end
+actions.PLAYER_INTERACTION_MANAGER_FRAME_SHOW=interaction
+actions.GOSSIP_CLOSED=function() gossipTicket=nil;optionLock=nil end
+if env and env.Timing then
+ settings.travelTimers={'TAXIMAP_OPENED','TAXIMAP_CLOSED','PLAYER_CONTROL_LOST','PLAYER_CONTROL_GAINED','PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','LOADING_SCREEN_ENABLED','PLAYER_LOGOUT','ZONE_CHANGED_NEW_AREA','AREA_POIS_UPDATED','PLAYER_STOPPED_MOVING','PLAYER_STARTED_MOVING','PLAYER_REGEN_DISABLED'}
+ for _,e in ipairs(settings.travelTimers) do actions[e]=env.Timing.event end
+ db:RegisterCallback('Settings/travelTimers',env.Timing.set,frame or env.Timing)
+ db:RegisterCallback('OnDataLoaded',env.Timing.set,env.Timing)
+ env.Timing.set()
+end
+settings.manualComparison={'MODIFIER_STATE_CHANGED'}
+actions.MODIFIER_STATE_CHANGED=function(key)
+ if (key=='LSHIFT' or key=='RSHIFT' or key=='SHIFT') and CPAPI.RefreshItemComparison then CPAPI.RefreshItemComparison() end
+end
 frame = CreateFrame('Frame')
 if health then health.SetOwner(frame) end
 local syncEvents = CPAPI.CreateEventSubscription(frame, settings, enabled)
 local function configure()
+	if updating then return end
+	updateServices()
+	if CPAPI.RefreshItemComparison then CPAPI.RefreshItemComparison() end
 	syncEvents()
 	if not enabled('retailResurrect') then cancelResurrection() end
 	if not enabled('retailCollectMail') then closeMail() end
@@ -616,9 +918,12 @@ local function configure()
 	if not enabled('retailDepositReagents') and not enabled('retailDepositWarbound') then bankClosed() end
 	updateTalkingHead()
 end
+CPAPI.SyncServiceEvents=syncEvents
 frame:SetScript('OnEvent',function(_,event,...)
+	if env and env.Timing and actions[event]==env.Timing.event then return env.Timing.event(event) end
+	if event=='MODIFIER_STATE_CHANGED' or event=='PLAYER_INTERACTION_MANAGER_FRAME_SHOW' or event=='GOSSIP_CLOSED' then return actions[event](...) end
 	if event == 'QUEST_FINISHED' or event == 'RESURRECT_REQUEST' or event == 'CORPSE_IN_RANGE' or event == 'MAIL_SHOW' or event == 'MAIL_CLOSED' or event == 'LOOT_CLOSED' or event == 'QUEST_ACCEPT_CONFIRM'
-		or event == 'BANKFRAME_CLOSED' or event == 'TALKINGHEAD_REQUESTED' or event == 'PLAYER_DEAD'
+		or event == 'MERCHANT_CLOSED' or event == 'BANKFRAME_CLOSED' or event == 'TALKINGHEAD_REQUESTED' or event == 'PLAYER_DEAD'
 		or not InCombatLockdown() then
 		if health then health.Handler(event) end
 		actions[event](...)
@@ -630,5 +935,11 @@ if CPAPI.IsRetailVersion or CPAPI.ForeverFeatures.retailTransmogDiscount then
 		popupRevision[discountPopup] = popupRevision[discountPopup] + 1
 	end, frame)
 end
-db:RegisterCallback('OnDataLoaded', configure, frame)
+db:RegisterCallback('OnDataLoaded',function()
+ if CPAPI.JournalCheckpoint and C_CVar and C_CVar.GetCVar then
+  CPAPI.JournalCheckpoint('objectSparkle','unsupported','herb, ore and quest filter',
+   C_CVar.GetCVar('outlineModeShowLootEffectWhenDisabled'), 'global only / outline '..tostring(C_CVar.GetCVar('graphicsOutlineMode')))
+ end
+ configure()
+end, frame)
 configure()
