@@ -7,7 +7,7 @@ local Settings = env:GetContextPanel();
 do local GroupOrder = {
 		['Controller & Input'] = 1, ['Camera & Movement'] = 2,
 		['HUD & Action Bars'] = 3, ['Rings'] = 4, ['Quality of Life'] = 5,
-		['Controller Immersion'] = 6, ['System & Maintenance'] = 7,
+		['Controller Immersion'] = 6, ['Immersive Emotes'] = 7, ['System & Maintenance'] = 8,
 	};
 
 	function Settings.GroupSort(_, a, b)
@@ -39,6 +39,10 @@ local hiddenPreferences = {
 	unitHotkeyColor7 = true, unitHotkeyColor8 = true,
 }
 local function category(var, main, head)
+	if var:match('^skipService') then return 'Controller & Input', 'Interaction · Skip Service NPC Gossip' end
+	if var=='questDungeonColors' or var=='questEligibility' then return 'Quality of Life','World Map' end
+	if var=='manualComparison' or var=='shortGreenStats' then return 'Quality of Life','Inventory & Loot' end
+	if main == 'Immersive Emotes' then return main, head end
 	if var == 'automaticInputSwitching' then return 'Controller & Input', 'Controller Setup' end
 	if head == 'Character Synchronization' then return 'System & Maintenance', head end
 	if var == 'vrBugSound' then return 'System & Maintenance', 'VR Journal' end
@@ -65,14 +69,40 @@ local function category(var, main, head)
 	return 'Controller & Input', head
 end
 Settings:AddProvider(function(AddSetting)
+	local choice = CPAPI.EmoteCharacterSetting
+	if choice then
+		AddSetting('Immersive Emotes', 'General', {
+			varID = 'emoteCharacter', field = choice.field, registry = choice.registry,
+			sort = choice.field.sort, type = env.Elements.Setting,
+		})
+		local ctl = CPAPI.EmoteControls
+		if ctl and env.Elements.Button then
+			local function action(id, label, order, open)
+				local owner
+				AddSetting('Immersive Emotes', 'General', {
+					type = env.Elements.Button, text = label, varID = id,
+					field = {name = label, head = 'General'}, sort = order,
+					atlas = 'RedButton-Expand',
+					onEnter = function(button) owner = button end,
+					onLeave = function() owner = nil end,
+					callback = function() open(owner or UIParent) end,
+				})
+			end
+			if MenuUtil and MenuUtil.CreateContextMenu then action('characterHabits','Character Habits',3,ctl.menu) end
+			action('resetCharacterMemory','Reset Character Memory',7,ctl.confirm)
+		end
+	end
 	foreach(db.Variables, function(var, data)
 		local head = data.head or MISCELLANEOUS;
 		local main = data.main or SETTINGS;
-		if data.hide or hiddenPreferences[var] then
+		local reactions = main == 'Immersive Emotes' and CPAPI.EmoteControls
+		if data.hide or hiddenPreferences[var] or reactions and not reactions.visible[var] then
 			return;
 		end
 		main, head = category(var, main, head)
 		AddSetting(main, head, {
+			registry = reactions and reactions.registry or nil;
+			callbackFn = var=='skipServiceAll' and CPAPI.SetAllServices or nil;
 			varID = var;
 			field = data;
 			sort  = data.sort;
@@ -212,14 +242,18 @@ local function confirmBlizzardPreset(restore)
 end
 
 Settings:AddProvider(function(AddSetting)
-	local function shortcut(main, head, name, callback)
+	local function shortcut(main, head, name, callback, order)
 		AddSetting(main, head, {
 			type = env.Elements.Button, text = name, field = {name = name},
-			atlas = 'RedButton-Expand', callback = callback, sort = 1000,
+			atlas = 'RedButton-Expand', callback = callback, sort = order or 1000,
 		})
 	end
 	shortcut('System & Maintenance', 'Blizzard Settings', 'Recommended Blizzard Settings', function() confirmBlizzardPreset(false) end)
 	shortcut('System & Maintenance', 'Blizzard Settings', 'Restore Previous Blizzard Settings', function() confirmBlizzardPreset(true) end)
+	shortcut('System & Maintenance', 'Blizzard Settings', 'Backup Current Settings & Bindings', function() env.FullBackup.GamepadPreset('backup') end,1001)
+	shortcut('System & Maintenance', 'Blizzard Settings', 'Apply Complete Blizzard Gamepad Preset', function() env.FullBackup.GamepadPreset('complete') end,1002)
+	shortcut('System & Maintenance', 'Blizzard Settings', 'Apply Preset — Preserve Existing Bindings', function() env.FullBackup.GamepadPreset('apply') end,1003)
+	shortcut('System & Maintenance', 'Blizzard Settings', 'Restore Previous Settings & Bindings', function() env.FullBackup.GamepadPreset('restore') end,1004)
 	if CPAPI.OpenAdventure then
 		shortcut('Quality of Life','Gameplay Assistance','Adventure dashboard',function()
 			CPAPI.OpenAdventure('Adventure')

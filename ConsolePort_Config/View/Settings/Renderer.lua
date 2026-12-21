@@ -214,7 +214,7 @@ function Renderer:OnSearch(text, onCompleted) text = text:lower();
 	end
 
 	local function TestString(str)
-		return str and str:lower():find(text, 1, true);
+		return type(str)=='string' and str:lower():find(text, 1, true);
 	end
 
 	local function FilterDatapoint(dp, sectionMatches)
@@ -227,7 +227,7 @@ function Renderer:OnSearch(text, onCompleted) text = text:lower();
 			or TestString(field.desc)
 			or TestString(field.note)
 			or TestString(field.list)
-			or (name and MinEditDistance(name:lower(), text) < 3));
+			or (type(name)=='string' and MinEditDistance(name:lower(), text) < 3));
 	end
 
 	for main, group in env.table.spairs(interface) do

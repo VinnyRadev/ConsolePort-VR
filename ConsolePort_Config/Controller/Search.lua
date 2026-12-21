@@ -18,6 +18,7 @@ end
 function Search:Debounce()
 	self:Cancel()
 	self.timer = C_Timer.NewTimer(0.5, function()
+		self.timer = nil;
 		local text = self:Validate(self:GetText())
 		if text then
 			self:OnDispatch(text)
@@ -26,22 +27,23 @@ function Search:Debounce()
 end
 
 function Search:Cancel(dispatch)
-	if self.timer then
-		self.timer:Cancel()
-		self.timer = nil;
-		if dispatch then
-			self:OnDispatch(nil)
-		end
-	end
+ if self.timer then
+  self.timer:Cancel()
+  self.timer = nil
+ end
+ if dispatch and self.filterApplied then
+  self:OnDispatch(nil)
+ end
 end
 
 function Search:OnEnterPressed()
-	self:ClearFocus()
-	if self.timer then
-		self.timer:Invoke()
-		self.timer:Cancel()
-		self.timer = nil;
-	end
+ local pending = self.timer
+ self:ClearFocus()
+ if pending and self.timer==pending then
+  self:Cancel()
+  local text = self:Validate(self:GetText())
+  if text then self:OnDispatch(text) end
+ end
 end
 
 function Search:OnTextChanged(userInput)
@@ -54,5 +56,6 @@ function Search:OnTextChanged(userInput)
 end
 
 function Search:OnDispatch(value)
+	self.filterApplied = value and true or nil;
 	self.registry:TriggerEvent('OnSearch', value)
 end

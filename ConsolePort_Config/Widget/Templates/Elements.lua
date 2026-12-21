@@ -247,6 +247,7 @@ function Setting:Init(elementData)
 		field = data.field;
 		owner = ConsolePortConfig;
 		registry = data.db;
+		callbackFn = data.callbackFn;
 		newObj = true;
 	})
 end
@@ -278,6 +279,7 @@ end
 function Setting:Data(datapoint)
 	return {
 		varID = datapoint.varID;
+		callbackFn = datapoint.callbackFn;
 		field = datapoint.field;
 		type  = datapoint.field[1]:GetType();
 		db    = datapoint.registry or db;
@@ -300,7 +302,16 @@ function Cvar:Init(elementData)
 		newObj     = true;
 		callbackID = data.varID;
 		callbackFn = function(value)
+			if data.field.verifyInput and CPAPI.JournalCheckpoint then
+				CPAPI.JournalCheckpoint('nativeInputSetting','requested',self.variableID,value)
+			end
 			self:SetRaw(self.variableID, value, self.variableID)
+			if data.field.verifyInput and CPAPI.JournalCheckpoint then
+				local actual = CPAPI.Scrub(self:Get())
+				local observed = actual~=nil and (actual==value or tonumber(actual) and tonumber(actual)==tonumber(value))
+				CPAPI.JournalCheckpoint('nativeInputSetting',actual==nil and 'unverified' or observed and 'observed' or 'mismatch',
+					value,actual,self.variableID)
+			end
 			self:OnValueChanged(value)
 			db:TriggerEvent(self.variableID, value)
 		end;
@@ -402,6 +413,8 @@ local BindingIcon = {
 function BindingIcon:OnIconChanged(result, saveResult)
 	self.NormalTexture:SetAlpha(not result and 0.25 or 1)
 	self.NormalTexture:SetTexture(result or CPAPI.GetAsset([[Textures\Button\EmptyIcon]]))
+	local data=self:GetParent():GetElementData():GetData()
+	CPAPI.PaintContextIcon(self.NormalTexture,result and data.bindingID)
 	if saveResult then
 		self:OnHide()
 		db.Bindings:SetIcon(self:GetParent():GetElementData():GetData().bindingID, result)
@@ -541,6 +554,8 @@ function LoadoutEntry:Init(elementData)
 	local texture = funcs.texture(self.UnpackID(id))
 	self.Name:SetText(funcs.title(self.UnpackID(id)))
 	self.Icon:SetTexture(texture)
+	local action=self.UnpackID(id)
+	CPAPI.PaintContextIcon(self.Icon,info.bindingID or type(action)=='string' and action)
 	self:SetChecked(self:ShouldBeChecked(info))
 end
 
@@ -761,6 +776,7 @@ do	-- Placeholder icon function for action bars that do not have an icon.
 	function ActionbarMapper:UpdateInfo(data)
 		local page = data.page or data.bar;
 		self.Name:SetText(data.name)
+		CPAPI.PaintContextIcon(self.Icon,not data.hasAction and data.bindingID)
 		self.Page:SetText(page ~= 0 and page or '')
 		if data.icon then
 			self.Icon:SetTexCoord(0, 1, 0, 1)

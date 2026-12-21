@@ -103,6 +103,8 @@ function Widget:OnLeave()
 end
 
 function Widget:OnShow()
+	-- ScrollBox shows recycled rows before their new setting is mounted.
+	if not self.registry and type(self.variableID)=='string' and self.variableID:match('^skipService') then return end
 	local value = {self:Get()}
 	local valueExists = next(value) ~= nil;
 	self:SetAlpha(valueExists and 1 or .5)
@@ -290,6 +292,10 @@ end
 function Bool:OnValueChanged(state)
 	self.CheckedTexture:SetShown(state)
 	self.CheckedHilite:SetShown(not state)
+	if type(self.variableID)=='string' and self.variableID:match('^skipService') and self.CheckedTexture.IsShown and CPAPI.JournalCheckpoint then
+		local expected,shown=not not db(self.variableID),self.CheckedTexture:IsShown()
+		pcall(CPAPI.JournalCheckpoint,'serviceDisplay',shown==expected and 'observed' or 'mismatch',expected,shown,self.variableID)
+	end
 	if state then
 		self.CheckBorder:SetColorTexture(COLOR_CHECKED:GetRGBA())
 	else
@@ -299,6 +305,9 @@ end
 
 function Bool:OnClick(button)
 	Widget.OnClick(self)
+	if button == 'RightButton' and self.metaData and self.metaData.resetExpression then
+		return self.metaData.resetExpression()
+	end
 	if (button == 'RightButton') then
 		return self:SetDefault()
 	end

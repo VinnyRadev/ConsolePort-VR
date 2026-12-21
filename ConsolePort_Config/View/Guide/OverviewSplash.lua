@@ -427,7 +427,7 @@ function Chord:UpdateInfo(name, texture, actionID, bindingID)
 	local c = (texture or (not actionID and bindingID)) and 1 or 0.5;
 	local a = (texture or actionID or bindingID) and 1 or 0.25;
 	self.Border:SetAlpha(a * 0.5)
-	self.Icon:SetVertexColor(c, c, c, a);
+	CPAPI.PaintContextIcon(self.Icon,not actionID and bindingID,c,a);
 	self.Icon:SetTexture(self:DetermineIcon(texture, actionID, bindingID));
 end
 

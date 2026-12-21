@@ -29,6 +29,7 @@ function BindingIcon:OnIconChanged(result, saveResult)
 	local parentData = parent:GetElementData():GetData()
 	local bindingID  = parentData.bindingID;
 	parent.Icon:SetTexture(parentData.element:DetermineIcon(result, nil, bindingID))
+	CPAPI.PaintContextIcon(parent.Icon,bindingID)
 	if saveResult then
 		self:OnHide()
 		db.Bindings:SetIcon(bindingID, result)
