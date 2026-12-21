@@ -42,37 +42,51 @@ end
 -- A visible clipping parent masks drawing and hit testing without firing the
 -- controller manager's OnHide, which would release its registered bindings.
 local nativeBars={'MainActionBar','MultiBarBottomLeft','MultiBarBottomRight','MultiBarRight','MultiBarLeft','MultiBar5','MultiBar6','MultiBar7'}
-local parents,clips={},{}
+local parents,clips,parked={},{},{}
 local managerParent,ready,automatic,desktop,applied,editing,quick
-local function clip(parent)
-	if not clips[parent] then
+local function clip(parent, inactive)
+	-- A clipped frame stays visible to OnUpdate. Park native bars under a hidden
+	-- parent, but keep the controller manager visible for its secure bindings.
+	local pool=inactive and parked or clips
+	if not pool[parent] then
 		local f=CreateFrame('Frame',nil,parent)
 		f:SetSize(1,1);f:SetPoint('TOPRIGHT',UIParent,'BOTTOMLEFT',-4096,-4096)
-		f:SetClipsChildren(true);clips[parent]=f
+		f:SetClipsChildren(true)
+		if inactive then f:Hide() end
+		pool[parent]=f
 	end
-	return clips[parent]
+	return pool[parent]
 end
 local function present()
 	if not ready or InCombatLockdown() then return end
 	local native=not not (editing or quick or automatic and desktop)
 	if applied==native then return end
+	local observe=CPAPI.ObserveNativeActionBoundary
+	if observe then observe(native and 'before desktop switch' or 'before controller switch') end
 	local manager=env.Manager
 	local desired=native and clip(managerParent) or managerParent
 	if manager:GetParent()~=desired then Frame.SetParent(manager,desired) end
 	local verified=manager:GetParent()==(native and clips[managerParent] or managerParent)
+	local visibility='observed'
 	for bar,parent in pairs(parents) do
-		local target=native and parent or clip(parent)
+		local target=native and parent or clip(parent,true)
 		if bar:GetParent()~=target then
-   local observe=bar==MultiBarLeft and CPAPI.ObserveNativeActionBoundary
-   if observe then observe('before native bar reparent') end
-   Frame.SetParent(bar,target)
-   if observe then observe('after native bar reparent') end
-  end
+			if observe and bar==MultiBarLeft then observe('before native bar reparent') end
+			Frame.SetParent(bar,target)
+			if observe and bar==MultiBarLeft then observe('after native bar reparent') end
+		end
 		verified=verified and bar:GetParent()==target
+		if not native and visibility~='mismatch' then
+			local ok,visible=pcall(Frame.IsVisible,bar)
+			visible=ok and CPAPI.Scrub(visible)
+			if not ok or visible==nil then visibility='unverified'
+			elseif visible then visibility='mismatch' end
+		end
 	end
-	if verified then applied=native else applied=nil end
-	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('hybrid',verified and 'observed' or 'mismatch',native and 'native' or 'controller',verified,'bar parents') end
-	CPAPI.JournalAdventure('hybridBars',verified and 'parentsObserved' or 'parentMismatch',native and 'native' or 'controller')
+	if observe then observe(native and 'after desktop switch' or 'after controller switch') end
+	if verified and visibility~='mismatch' then applied=native else applied=nil end
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('hybrid',verified and visibility or 'mismatch',native and 'native' or 'controller',verified and visibility=='observed',native and 'original parents' or 'native bars parked') end
+	CPAPI.JournalAdventure('hybridBars',not verified and 'parentMismatch' or visibility=='observed' and 'parentsObserved' or 'visibility '..visibility,native and 'native' or 'controller')
 end
 local function meaningfulPad(button)
 	local devices=CPAPI.FeedbackDevices

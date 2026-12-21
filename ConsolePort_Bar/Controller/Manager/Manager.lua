@@ -561,7 +561,7 @@ local function drawWarning()
 	if not color then
 		if lastAlpha then edge:Hide();lastAlpha=nil;observedWarning('cleared') end
 		publishPulse(low,source)
-		return
+		return low,source
 	end
 	if not edge then
 		manaGate=CreateFrame('Frame',nil,UIParent)
@@ -614,6 +614,7 @@ local function drawWarning()
 		observedWarning(not manaPulse:IsPlaying() and 'animation stopped' or low==nil and 'native alpha unverified' or low and 'mana pulse playing' or 'native gate closed')
 	else observedWarning('oxygen') end
 	publishPulse(low,source,gate)
+	return low,source
 end
 local function sampleBreath()
 	if breathTimer then breathTimer:Cancel(); breathTimer=nil end
@@ -800,11 +801,18 @@ db:RegisterCallback('OnAdventureDialogue',function(_,shown)
 	if env('dynamicBarHUD') and not Manager.hintsHaveFocus then Manager:FadeIn(Manager:GetAlpha()) end
 end,Manager)
 local lastInput
-local function updateHUD(_, event, unit)
+local function updateHUD(_, event, unit, power)
 	if event=='PLAYER_FLAGS_CHANGED' and unit~='player' then return end
 	if event=='ADDON_RESTRICTION_STATE_CHANGED' then drawWarning();return end
 	if event and (event=='UNIT_POWER_UPDATE' or event=='UNIT_MAXPOWER' or event=='UNIT_DISPLAYPOWER' or event:match('^UNIT_SPELLCAST_')) then
-		updateResources(); drawWarning(); return
+		updateResources()
+		local low,source=drawWarning()
+		-- Only power events start an episode. A cast stop can release a deferred crossing.
+		if CPAPI.ManaExpression and (event=='UNIT_POWER_UPDATE' or event=='UNIT_MAXPOWER' or event=='UNIT_DISPLAYPOWER'
+				or event=='UNIT_SPELLCAST_STOP' or event=='UNIT_SPELLCAST_CHANNEL_STOP') then
+			CPAPI.ManaExpression(event,unit,power,low,source)
+		end
+		return
 	end
 	if event and event:match('^MIRROR_TIMER_') then
 		if event=='MIRROR_TIMER_STOP' and unit=='BREATH' then
@@ -885,11 +893,13 @@ local function updateHUD(_, event, unit)
 	else updateResources(); placeNotice() end
 end
 function CPAPI.HUDControllerActivity()
+	if CPAPI.EmoteActivity then CPAPI.EmoteActivity() end
 	if not idleTimer and not Manager.hudDimmed then return end
 	lastInput=GetTime()
 	if Manager.hudDimmed then updateHUD(nil,'CONTROLLER_ACTIVITY') end
 end
 local function configureHUD()
+	local owns=false
 	hud:UnregisterAllEvents()
 	if env('dynamicBarHUD') and (not CPAPI or not CPAPI.IsCamelotVersion or (CPAPI.ForeverFeatures and CPAPI.ForeverFeatures.dynamicBarHUD)) then
 		for _, event in ipairs({'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_TARGET_CHANGED',
@@ -899,11 +909,19 @@ local function configureHUD()
 				if not CPAPI.IsEventValid or CPAPI.IsEventValid(event) then hud:RegisterEvent(event) end
 			end
 			for _,event in ipairs({'UNIT_POWER_UPDATE','UNIT_MAXPOWER','UNIT_DISPLAYPOWER','UNIT_SPELLCAST_START','UNIT_SPELLCAST_STOP','UNIT_SPELLCAST_CHANNEL_START','UNIT_SPELLCAST_CHANNEL_STOP'}) do
-				if not CPAPI.IsEventValid or CPAPI.IsEventValid(event) then hud:RegisterUnitEvent(event,'player') end
+				if not CPAPI.IsEventValid or CPAPI.IsEventValid(event) then
+					local registered=hud:RegisterUnitEvent(event,'player')
+					if event=='UNIT_POWER_UPDATE' then owns=registered~=false end
+				end
 			end
 			if not CPAPI.IsCamelotVersion or CPAPI.IsEventValid('UNIT_ENTERED_VEHICLE') then hud:RegisterUnitEvent('UNIT_ENTERED_VEHICLE','player') end
 			if not CPAPI.IsCamelotVersion or CPAPI.IsEventValid('UNIT_EXITED_VEHICLE') then hud:RegisterUnitEvent('UNIT_EXITED_VEHICLE','player') end
 		end
+	end
+	-- The optional HUD and standalone World module share a single player power listener.
+	if CPAPI.HUDManaEvents~=owns then
+		CPAPI.HUDManaEvents=owns
+		if CPAPI.BindManaExpression then CPAPI.BindManaExpression() end
 	end
 	updateHUD()
 end

@@ -370,9 +370,11 @@ local function interactRange()
 	return cachedRange
 end
 
+local contextTint=CPAPI.ContextTint
 function ProxyButton:SetXMLBinding(binding)
 	local info = env.GetXMLBindingInfo(binding)
 	return 'custom', {
+		contextColor = contextTint(binding);
 		rangeCheck = (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and binding == 'INTERACTTARGET' and interactRange or nil;
 		tooltip = info.tooltip or env.GetBindingName(binding);
 		texture = info.texture or env.GetBindingIcon(binding) or ProxyButtonTextureProvider(self.id);

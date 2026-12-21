@@ -464,7 +464,7 @@ do -- Binding data handler
 	local NOT_BOUND_TAP = 'This button is not bound to any tap action.';
 
 	function env.GetBindingIcon(binding)
-		return db.Bindings.Icons[binding];
+		return db.Bindings:GetIcon(binding);
 	end
 
 	function env.GetBindingName(binding)
