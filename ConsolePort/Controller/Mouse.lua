@@ -143,20 +143,209 @@ function Mouse:UPDATE_BINDINGS()
 	Keys_Escape:SetOptions(db.Gamepad:GetBindingKey('TOGGLEGAMEMENU'))
 end
 
-function Mouse:CURRENT_SPELL_CAST_CHANGED()
-	if self.nativeQueuePointer then return end
-	if SpellTargeting() then
-		if (self.reticleOverride == nil) and (db('mouseFreeCursorReticle') ~= 0) then
-			self.reticleOverride = CVar_Sticks:Get()
-			CVar_Sticks:Set(0)
-			self:SetFreeCursor()
+-- Reticle ownership is separate from targetable items (e.g. enchanting).
+-- Never cast from an event. Only the next hardware press may place the reticle.
+local function groundLog(key,phase,expected,actual,detail)
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint(key,phase,expected,actual,detail) end
+end
+
+local function releaseKeys(self)
+	local owner = self.placementOwner
+	if not owner or not self.placementKeys then return end
+	if InCombatLockdown() then
+		-- The secure state driver is the only writer during lockdown.
+		self:RegisterEvent('PLAYER_REGEN_ENABLED')
+		return
+	end
+	ClearOverrideBindings(owner)
+	UnregisterStateDriver(owner,'placement')
+	for chord,original in pairs(self.placementKeys) do
+		local now = GetBindingAction(chord,true)
+		groundLog('placementRestore',now==original and 'restored' or 'ownership changed',chord,
+			now==original and 'previous command' or 'different command')
+	end
+	self.placementKeys=nil
+end
+
+function Mouse:PLAYER_REGEN_ENABLED()
+	self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+	releaseKeys(self)
+end
+
+local function itemSpell(value)
+ if not value or not C_Item or not C_Item.GetItemSpell then return end
+ if type(value)=='string' then value=tonumber(value:match('item:(%d+)')) or tonumber(value) or value end
+ local ok,_,spell=pcall(C_Item.GetItemSpell,value)
+ if ok then return CPAPI.Scrub(spell) end
+end
+
+local function matchesAction(command,id,pet)
+	if not command or not id and not pet then return end
+	local slot = db.Actionbar and db.Actionbar.Binding and db.Actionbar.Binding[command]
+	local widget = command:match('^CLICK ([%w_]+):')
+	local button = widget and _G[widget]
+	if button and not button:IsForbidden() and button.GetAttribute then
+		slot = CPAPI.Scrub(button:GetAttribute('action')) or slot
+  if not pet and id then
+   local kind=CPAPI.Scrub(button:GetAttribute('type'))
+   if kind=='item' or kind=='toy' then return itemSpell(CPAPI.Scrub(button:GetAttribute(kind)))==id end
+   if button==_G.ConsolePortUtilityToggle or button==_G.ConsolePortUtility then
+    local item=CPAPI.Scrub(button:GetAttribute('item')) or CPAPI.Scrub(button:GetAttribute('toy'))
+    if item and itemSpell(item)==id then return true end
+   end
+  end
+	end
+	if pet then
+		local index = tonumber(command:match('^BONUSACTIONBUTTON(%d+)$') or command:match('^CLICK PetActionButton(%d+):'))
+		return index and GetPetActionInfo and CPAPI.Scrub(GetPetActionInfo(index))=='PET_ACTION_MOVE_TO'
+	end
+	if not slot or not GetActionInfo then return end
+	local kind,action=GetActionInfo(slot)
+	kind,action=CPAPI.Scrub(kind),CPAPI.Scrub(action)
+	if kind=='spell' then return action==id end
+	if kind=='item' or kind=='toy' then return itemSpell(action)==id end
+end
+
+local function offerGroundKeys(self,id,pet)
+	if InCombatLockdown() or not RegisterStateDriver or not SetOverrideBinding or not db.Gamepad
+		or not db.Gamepad.GetBindingKey or not IsUsingGamepad() or self.desktopInput or self.nativeQueuePointer
+		or self.placementKeys or (db.Cursor and db.Cursor:IsShown()) then return end
+	local function acquire(chord,original)
+		if not chord or not chord:match('PAD[%w]+$') or not original or original==''
+			or GetBindingAction(chord,true)~=original then return end
+		if not self.placementOwner then
+			local owner=CreateFrame('Frame',nil,UIParent,'SecureHandlerStateTemplate')
+			owner:SetAttribute('_onstate-placement',[[if newstate=='locked' then self:ClearBindings() end]])
+			self.placementOwner=owner
 		end
-	elseif (self.reticleOverride ~= nil) then
-		CVar_Sticks:Set(self.reticleOverride)
-		self.reticleOverride = nil;
-		self:SetCameraControl()
+		if not self.placementKeys then
+			self.placementKeys={}
+			RegisterStateDriver(self.placementOwner,'placement','[combat] locked; open')
+		end
+		if self.placementKeys[chord] then return end
+		self.placementKeys[chord]=original
+		SetOverrideBinding(self.placementOwner,true,chord,'CAMERAORSELECTORMOVE')
+		local owns=GetBindingAction(chord,true)=='CAMERAORSELECTORMOVE'
+		groundLog('placement',owns and 'bound' or 'unverified',chord,owns and 'native click' or 'different owner')
+	end
+	local chord=self.groundButton and CreateKeyChord(self.groundButton)
+	if chord and self.lastControllerDown and GetTime()-self.lastControllerDown<=0.65 then
+		local command=GetBindingAction(chord,true)
+		if matchesAction(command,id,pet) then acquire(chord,command)
+  else groundLog('placement','unverified',chord,'origin does not match reticle') end
+	end
+	-- Do not replace Blizzard's reserved pet Interact action. It already confirms.
+	for _,key in ipairs({db.Gamepad:GetBindingKey('INTERACTTARGET')}) do acquire(key,'INTERACTTARGET') end
+end
+
+function Mouse:EndPlacement(reason)
+	releaseKeys(self)
+	local state=self.placement
+	if not state then return end
+	self.placement,self.reticleOverride=nil,nil
+	if self.placementCast then
+		self:SetTimer(self.ClearPlacementCast,3)
+	end
+	local own = state.request==self.cursorRequest and not self.nativeQueuePointer
+	if not self.nativeQueuePointer and not (self.cursorOverride and not own) and tonumber(CVar_Sticks:Get())==0 then
+		CVar_Sticks:Set(state.sticks)
+	end
+	if own then
+		self.cursorRequest=self.cursorRequest+1
+		self.cursorOverride=nil
+		if not self.desktopInput then
+			SetGamePadCursorControl(state.pointer)
+			SetGamePadFreeLook(state.look)
+			CVar_Center:Set(state.center)
+			self:SetHoverEvents(state.hover)
+		end
+	end
+	local restored=own and not self.desktopInput and CursorControl()==state.pointer and GamePadControl()==state.look
+		and tostring(CVar_Sticks:Get())==tostring(state.sticks)
+	groundLog('placementRestore',not own and 'superseded' or self.desktopInput and 'desktop' or restored and 'restored' or 'mismatch',
+		reason,restored and 'cursor' or 'changed')
+	groundLog('placement','ended',state.kind,reason,'see separate cast receipt')
+end
+
+local function enterPlacement(self,kind)
+	if not self.enabled or self.desktopInput or not (IsUsingGamepad() or GamePadControl() or CursorControl()) or self.nativeQueuePointer or db('mouseFreeCursorReticle')==0 then return end
+	if self.placement and self.placement.kind~=kind then self:EndPlacement('replaced') end
+	if self.placement then return self.placement end
+	local state={pointer=CursorControl(), look=GamePadControl(),center=CVar_Center:Get(),hover=HoverFreeLook(),
+		sticks=self.cursorOverride or CVar_Sticks:Get(),kind=kind}
+	self.placement,self.reticleOverride=state,state.sticks
+	self:ClearTimer(self.AttemptSetCameraControl)
+	CVar_Sticks:Set(0)
+	self:SetFreeCursor()
+	state.request=self.cursorRequest
+	groundLog('placement','requested',kind,state.pointer and 'cursor' or 'camera')
+	return state
+end
+
+function Mouse:CURRENT_SPELL_CAST_CHANGED()
+	if SpellTargeting() then
+		enterPlacement(self,'spell')
+	elseif self.placement and self.placement.kind~='pet' then
+		self:EndPlacement('targeting ended')
 	end
 end
+
+function Mouse:UNIT_SPELLCAST_RETICLE_TARGET(unit,guid,id)
+	local state=enterPlacement(self,'spell')
+	if not state then return end
+	local cast=CPAPI.Scrub(guid)
+	if state.cast and state.cast~=cast then releaseKeys(self) end
+	state.cast=cast
+	groundLog('placementCast','reticle',CPAPI.Scrub(id),'pending')
+	if not cast then self:ClearPlacementCast() else
+		self:ClearTimer(self.ClearPlacementCast)
+		self.placementCast=cast
+		for _,event in ipairs({'UNIT_SPELLCAST_SUCCEEDED','UNIT_SPELLCAST_FAILED','UNIT_SPELLCAST_INTERRUPTED'}) do
+			self:RegisterUnitEvent(event,'player')
+		end
+	end
+	offerGroundKeys(self,CPAPI.Scrub(id),false)
+end
+
+function Mouse:ClearPlacementCast()
+	if not self.placementCast then return end
+	self:ClearTimer(self.ClearPlacementCast)
+	self.placementCast=nil
+	self:UnregisterEvent('UNIT_SPELLCAST_SUCCEEDED')
+	self:UnregisterEvent('UNIT_SPELLCAST_FAILED')
+	self:UnregisterEvent('UNIT_SPELLCAST_INTERRUPTED')
+end
+
+function Mouse:UNIT_SPELLCAST_RETICLE_CLEAR(_,guid)
+	local cast=CPAPI.Scrub(guid)
+	if self.placement and self.placement.kind=='spell' and (not cast or not self.placement.cast or self.placement.cast==cast) then
+		self:EndPlacement('reticle cleared')
+	end
+end
+
+local function castReceipt(self,guid,id,result)
+	if not self.placementCast or CPAPI.Scrub(guid)~=self.placementCast then return end
+	groundLog('placementCast',result,CPAPI.Scrub(id),'matching player cast')
+	self:ClearPlacementCast()
+	if not SpellTargeting() and self.placement and self.placement.kind=='spell' then self:EndPlacement(result) end
+end
+function Mouse:UNIT_SPELLCAST_SUCCEEDED(_,guid,id) castReceipt(self,guid,id,'confirmed') end
+function Mouse:UNIT_SPELLCAST_FAILED(_,guid,id) castReceipt(self,guid,id,'rejected') end
+function Mouse:UNIT_SPELLCAST_INTERRUPTED(_,guid,id) castReceipt(self,guid,id,'interrupted') end
+
+function Mouse:PET_ORDER_MOVE_TO_PENDING_CHANGED(pending)
+	if CPAPI.Scrub(pending) then
+		if enterPlacement(self,'pet') then offerGroundKeys(self,nil,true) end
+	elseif self.placement and self.placement.kind=='pet' then self:EndPlacement('pet pending cleared') end
+end
+
+local function resetPlacement(self)
+	self:EndPlacement('interrupted')
+	self:ClearPlacementCast()
+	self.groundButton=nil
+end
+Mouse.PLAYER_LEAVING_WORLD=resetPlacement
+db:RegisterCallback('OnControllerDisconnected',resetPlacement,Mouse)
 
 function Mouse:PLAYER_STARTED_MOVING()
 	if db('mouseHideCursorOnMovement') and self:ShouldClearCursorOnMovement() then
@@ -273,7 +462,10 @@ end
 function Mouse:IsContextualMouseTarget(node)
 	if EventToastManagerFrame and node==EventToastManagerFrame.HideButton then return 'eventToast' end
 	local kind, addon=contextualParent(node)
-	if addon then CPAPI.ObserveCompatibilityControl(addon,node) end
+	if addon then
+		CPAPI.ObserveCompatibilityControl(addon,node)
+		if addon=='LayerSwap' and CPAPI.LayerSwap and node:GetScript('OnDragStart') then return 'draggable' end
+	end
 	if kind then return kind end
 	if node.GetElementDescription and node:GetElementDescription() and Menu and Menu.GetManager then
 		local open = Menu.GetManager():GetOpenMenu()
@@ -604,6 +796,7 @@ end
 -- Base control functions
 ---------------------------------------------------------------
 function Mouse:BeginQueuePointer()
+	if self.placement then resetPlacement(self) end
 	if self.SetClickChordLayer then self:SetClickChordLayer(nil) end
 	self:ClearTimer(self.AttemptSetCameraControl)
 	self.cursorRequest=(self.cursorRequest or 0)+1
@@ -711,7 +904,10 @@ function Mouse:SetCursorControl(enabled)
 		After(db('mouseFreeCursorEnableTime'), function()
 			if request ~= self.cursorRequest then return end
 			SetGamePadCursorControl(true)
-			if (self.cursorOverride) then
+			if self.placement then
+				self.cursorOverride=nil
+				groundLog('placement',CursorControl() and 'pointer active' or 'incomplete',self.placement.kind,'cursor only')
+			elseif (self.cursorOverride) then
 				CVar_Sticks:Set(self.cursorOverride)
 				self.cursorOverride = nil;
 			end
@@ -800,6 +996,7 @@ end
 function Mouse:SetDesktopInput(desktop)
 	if not self.enabled or self.nativeQueuePointer or (not not self.desktopInput)==desktop then return end
 	self.desktopInput=desktop
+	if desktop and self.placement then resetPlacement(self) end
 	db:TriggerEvent('OnDesktopInputChanged',desktop)
 end
 
@@ -825,6 +1022,14 @@ function Mouse:OnGamePadButtonDown(button)
 	if CPAPI.HUDControllerActivity then CPAPI.HUDControllerActivity() end
 	CPAPI.JournalInput(button,nil,false)
 	self.lastControllerDown=GetTime()
+	if self.watchPlacement and not self.nativeQueuePointer then
+		self.groundButton=button
+		if self.placement then
+			local chord=CreateKeyChord(button)
+			local command=GetBindingAction(chord,true)
+			groundLog('placement','input',chord,command=='CAMERAORSELECTORMOVE' and 'native click' or 'other owner')
+		end
+	end
 	if self.alertKeys and self:ObserveAlertPress(CreateKeyChord(button)) then return self end
     local gamepad=db.Gamepad
     local assigned=gamepad and gamepad.Mouse and gamepad.Mouse.PointerKeys
@@ -996,7 +1201,21 @@ function Mouse:OnNativeNavigationChanged()
 	self:SetEnabled(db('mouseHandlingEnabled'))
 end
 
+local function registerPlacement(self,enable)
+	if self.watchPlacement==enable then return end
+	self.watchPlacement=enable
+	for _,event in ipairs({'UNIT_SPELLCAST_RETICLE_TARGET','UNIT_SPELLCAST_RETICLE_CLEAR','PET_ORDER_MOVE_TO_PENDING_CHANGED','PLAYER_LEAVING_WORLD'}) do
+		if CPAPI.IsEventValid(event) then
+			if not enable then self:UnregisterEvent(event)
+			elseif event:match('^UNIT_') then self:RegisterUnitEvent(event,'player')
+			else self:RegisterEvent(event) end
+		end
+	end
+	if not enable then resetPlacement(self) end
+end
+
 function Mouse:OnVariableChanged()
+	registerPlacement(self,not not (self.enabled and db('mouseFreeCursorReticle')~=0))
 	if not self.enabled then
 		self:UpdateReticle()
 		self:UnregisterEvent('MODIFIER_STATE_CHANGED')

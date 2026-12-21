@@ -183,6 +183,11 @@ local function advance()
 		if count==plan.index then return end
 		if count~=plan.index+1 then return suspend(plan,'Unexpected rank change.') end
 		record('rank committed',pending.id)
+		-- Share the verified prefix advancement only. The reader never drives allocation.
+		if CPAPI.ChronicleTalentCommit then
+			local step=plan.steps[count]
+			if step then pcall(CPAPI.ChronicleTalentCommit,x.cfg,step.entry,step.rank) end
+		end
 		finishPending()
 	elseif count>plan.index then record('manual prefix confirmed',count) end
 	plan.index=count

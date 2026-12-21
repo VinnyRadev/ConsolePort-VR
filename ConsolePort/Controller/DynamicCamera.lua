@@ -233,7 +233,7 @@ local function update(_, dt)
 		-- after a long frame as after a normal finish. Never issue another move here.
 		checkDistanceAt=not manual and profileGoal==m.target and profile~='AFK'
 			and math.abs(m.target-actual)>.08 and GetTime()+.6 or nil
-		if CPAPI.JournalReadback and (timeout or checkDistanceAt) then CPAPI.JournalReadback('zoomPath',m,actual,timeout) end
+		if CPAPI.JournalReadback and (timeout or checkDistanceAt) then CPAPI.JournalReadback('zoomPath',m,actual,timeout,profile) end
 		CPAPI.JournalCamera(profile,m.target,actual,timeout,not timeout and checkDistanceAt~=nil)
 		if (timeout or checkDistanceAt) and CPAPI.JournalCheckpoint then
 			CPAPI.JournalCheckpoint('zoomBudget',timeout and 'stalled' or 'unverified',distance,m.sent,m.queuedOrigin and 'queued' or 'direct')

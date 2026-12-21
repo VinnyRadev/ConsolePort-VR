@@ -83,16 +83,37 @@ end
 -- insecure observation of the exact native action field implicated in combat.
 -- Neither an insecure field nor its first observation identifies the original writer call.
 local boundary
+-- Only inspect public frame visibility and the owner of the timer field.
+-- Neither the protected action value nor cooldown arguments are needed.
+local function visibleState(frame)
+	if not frame or not frame.IsVisible then return 'unavailable' end
+	local ok, value=pcall(frame.IsVisible,frame)
+	if not ok or (issecretvalue and issecretvalue(value)) or value==nil then return 'unavailable' end
+	return value and 'visible' or 'hidden'
+end
+local function readBarState(button)
+	if not button or button.IsForbidden and button:IsForbidden() then return 'unavailable' end
+	local rotation=button.AssistedCombatRotationFrame
+	return visibleState(button)..'/'..visibleState(rotation)..'/'..fieldOwner(rotation,'updateTimeLeft')
+end
+local function barState(button)
+	local ok, state=pcall(readBarState,button)
+	return ok and state or 'unavailable'
+end
 function CPAPI.ObserveNativeActionBoundary(stage)
  if not CPAPI.IsRetailVersion or not store or boundary and boundary.firstInsecure then return end
  local owner=fieldOwner(MultiBarLeftButton11,'action')
  boundary=boundary or {session=session,version=version}
  if owner~='secure' and owner~='unavailable' then
   boundary.firstInsecure={stage=stage,at=GetTime(),owner=owner,neighbor=fieldOwner(MultiBarLeftButton10,'action')}
+  boundary.firstInsecure.mainAction=fieldOwner(ActionButton1,'action')
+  boundary.firstInsecure.left=barState(MultiBarLeftButton11)
+  boundary.firstInsecure.main=barState(ActionButton1)
   boundary.preceding=boundary.latest
  else
   local latest=boundary.latest or {}
   latest.stage,latest.owner,latest.at=stage,owner,GetTime()
+  latest.mainAction=fieldOwner(ActionButton1,'action')
   boundary.latest=latest
  end
  store.nativeActionBoundary=boundary
@@ -100,10 +121,14 @@ end
 
 local function barEvidence(target, method)
 	local evidence = {target=target, method=method, combat=InCombatLockdown()}
+	evidence.mainAction=fieldOwner(ActionButton1,'action')
+	evidence.mainState=barState(ActionButton1)
+	evidence.leftState=barState(MultiBarLeftButton11)
 	if target then
 		local button = _G[target]
 		evidence.global = fieldOwner(_G, target)
 		if button then
+			evidence.targetState=barState(button)
 			for _, field in ipairs({'action', 'Update', 'UpdatePressAndHoldAction', 'isShownExternal', 'actionButtons', 'UpdateGridLayout'}) do
 				evidence[field] = fieldOwner(button, field)
 			end
@@ -273,6 +298,12 @@ local function record(message,stack)
 		if row.frames and row.frames.session==session then sample.frames=row.frames end
 		if restricted then
 			sample.denial={owner=owner,action=action,combat=InCombatLockdown(),sourceOfTaint='unverified'}
+			-- Preserve integration timing at the denial, before a later ready
+			-- notification replaces the live interface state. Ownership is not causation.
+			if owner=='Questie' then
+				local row=type(store.interfaces)=='table' and store.interfaces.Questie
+				sample.denial.integration=type(row)=='table' and row.session==session and plain(row.initialization,48) or 'unknown'
+			end
 			if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('secure','rejected',action,owner,restricted,signature) end
 		end
 		if searchDenied then
@@ -373,6 +404,18 @@ local function record(message,stack)
 			local provider=stack and stack:match('/([%w_]+DataProvider)%.lua')
     local mixin=provider and _G[provider..'Mixin']
     sample.mapInput.providerRefresh=fieldOwner(mixin,'RefreshAllData')
+    if provider=='QuestDataProvider' then
+     -- This native acquire runs before RegisterPin. Inspect named owners only.
+     local info=sample.mapInput
+     info.questPool=fieldOwner(WorldMapFrame and WorldMapFrame.pinPools,'QuestPinTemplate')
+     info.questAcquire=fieldOwner(QuestPinMixin,'OnAcquired')
+     info.questAdd=fieldOwner(mixin,'AddQuest')
+     info.questFilter=fieldOwner(mixin,'CheckAddQuest')
+     info.questTemplate=fieldOwner(mixin,'GetPinTemplate')
+     info.questShow=fieldOwner(WorldMapFrame,'OnShow')
+     info.scrollOwner=fieldOwner(WorldMapFrame,'ScrollContainer')
+     info.questOwner=fieldOwner(QuestLogOwnerMixin,'SetDisplayState')
+    end
     sample.mapInput.poiAcquire=fieldOwner(MapCanvasPinMixin,'OnAcquired')
     sample.mapInput.nativeQuestBinding=stack and stack:find('[TOGGLEQUESTLOG]',1,true)~=nil
 			sample.mapInput.provider=stack and stack:match('/([%w_]+DataProvider)%.lua')
@@ -414,6 +457,17 @@ local function record(message,stack)
 				if use and use.open and type(use.start)=='number' and GetTime()-use.start<=1 then
 					evidence.nearbyRequest=use.id -- temporal correlation only
 				end
+				-- The native item click also reads these globals and methods
+				-- before UseContainerItem. A tainted field is a lead, not proof.
+				evidence.globals={}
+				for _,key in ipairs({'C_Container','ItemLocation','BankFrame','ItemButtonUtil',
+					'ITEM_SELECTION_SOURCE_BAG','SetPendingItemSelectionSourceSecure',
+					'IsModifiedClick','BankUtil_IsAccountBankDepositRefundable'}) do
+					evidence.globals[key]=fieldOwner(_G,key)
+				end
+				evidence.location=fieldOwner(ItemLocation,'CreateFromBagAndSlot')
+				evidence.bankPanel=fieldOwner(BankFrame,'BankPanel')
+				evidence.slotHandler=fieldOwner(ContainerFrameItemButtonMixin,'OnClick')
 				evidence.lastToggle = CPAPI.LastMenuBagToggle
 				evidence.proxyClickAtDenial = not not CPAPI.MenuInventoryProxyActive
 				sample.bagSecurity=evidence
@@ -476,7 +530,9 @@ local function report()
 			#(m.losses or {}),m.rotatedErrors or 0,m.rotated or 0,m.rotatedCaptures or 0)
 		lines[#lines+1]=('Saved unresolved incidents %d / suspended or interrupted operations %d / capture errors %d'):format(
 			unresolved,m.interrupted or 0,m.captureErrors or 0)
-		lines[#lines+1]='Counts are session totals unless marked saved. Native delivery cannot be guaranteed.'
+		lines[#lines+1]=('Routine flows omitted %d / faults past flow cap %d / workflow cap %d / current admissions %d'):format(
+   m.filteredFlows or 0,m.overflowFaults or 0,m.workflowSkips or 0,m.currentAdmissions or 0)
+  lines[#lines+1]='Counts are session totals unless marked saved. Native delivery cannot be guaranteed.'
 	else lines[#lines+1]='Journal initialization incomplete. Diagnostic coverage unavailable.' end
 	local count = 0
 	for i = #store.errors, 1, -1 do
@@ -484,8 +540,8 @@ local function report()
 		if type(row)=='table' and type(row.message)=='string' and type(row.first)=='number' and type(row.last)=='number'
 			and type(row.count)=='number' and type(row.session)=='number' and (all or (row.lastSession or row.session) == session) then
 			count = count + 1
-			lines[#lines+1] = ('\n%s — %s (%dx) / session %d / %s / build %s\n%s\n%s'):format(
-				date('%Y-%m-%d %H:%M:%S',row.first),date('%H:%M:%S',row.last),row.count,
+			lines[#lines+1] = ('\n%s — %s (%sx) / session %d / %s / build %s\n%s\n%s'):format(
+				date('%Y-%m-%d %H:%M:%S',row.first),date('%H:%M:%S',row.last),row.countIncomplete and 'unknown' or row.count,
 				row.session,tostring(row.version),tostring(row.build),row.message,tostring(row.stack or ''))
 			if row.omitted then lines[#lines+1]='Partial evidence / '..tostring(row.omitted) end
 		end
@@ -503,10 +559,25 @@ local function report()
 	for _,entry in ipairs(store.records or {}) do
 		if type(entry)=='table' and (not entry.path or not index or not index[entry.path]) and (all or entry.lastSession==session) then
 			count=count+1
-			lines[#lines+1]=('%s  %s  %s  (%dx)  %s'):format(tostring(entry.id),tostring(entry.severity),tostring(entry.code),tonumber(entry.count) or 0,tostring(entry.source))
+			lines[#lines+1]=('%s  %s  %s  (%sx)  %s'):format(tostring(entry.id),tostring(entry.severity),tostring(entry.code),entry.countIncomplete and 'unknown' or tonumber(entry.count) or 0,tostring(entry.source))
 		end
 	end
-	return table.concat(lines, '\n'), count
+	-- Bounded, pasteable receipts. Exclude raw notes, payloads, names and chat.
+ if type(m)=='table' and type(m.incidents)=='table' and #m.incidents>0 then
+  local function code(value)
+   if type(value)=='number' then return tostring(value) end
+   return type(value)=='string' and (value:sub(1,64):gsub('[^%w%-%._]','_')) or '-'
+  end
+  lines[#lines+1]='CPVR1,client,version,build,session,serial,path,phase,count,state'
+  for i=math.max(1,#m.incidents-31),#m.incidents do
+   local r=m.incidents[i]
+   if type(r)=='table' then
+    lines[#lines+1]=table.concat({'CPVR1',code(r.client),code(r.version),code(r.build),code(r.lastSession or r.session),
+     code(r.lastSerial),code(r.key),code(r.phase),code(r.countIncomplete and 'unknown' or r.count),r.recovered and 'recovered' or 'open'},',')
+   end
+  end
+ end
+ return table.concat(lines, '\n'), count
 end
 
 local function refresh()
@@ -569,7 +640,13 @@ local function initialize()
 	ConsolePortBugJournal = store
 	store.errors = type(store.errors)=='table' and store.errors or {}
 	store.trace = type(store.trace)=='table' and store.trace or {}
-	session = (tonumber(store.session) or 0)+1
+	local previous=tonumber(store.session)
+	local damaged=store.session~=nil and not (previous and previous>=0 and previous<2147483647 and previous%1==0)
+	if damaged then
+		local prior=type(store.monitor)=='table' and tonumber(store.monitor.session)
+		previous=prior and prior>=0 and prior<2147483647 and prior%1==0 and prior or 0
+	end
+	session = (previous or 0)+1
 	store.session = session
 	version = C_AddOns.GetAddOnMetadata(addon,'Version') or '?'
 	if next(setupEvidence) then setupEvidence.session,setupEvidence.version=session,version;store.barSetupEvidence=setupEvidence end
@@ -578,6 +655,7 @@ local function initialize()
 	if not haveIcon then icon=nil end
 	local ok,reason=pcall(CPAPI.InitJournalDiagnostics,store,session,version,build,icon)
 	if not ok then store.initializationFailed=session;observerFailure(reason) end
+	if damaged and CPAPI.JournalEvidenceLoss then CPAPI.JournalEvidenceLoss('initialization',{},'invalid session counter') end
 	if invalidRoot or invalidErrors then
 		if CPAPI.JournalEvidenceLoss then CPAPI.JournalEvidenceLoss('initialization',{},'invalid saved container') end
 	end
@@ -587,7 +665,7 @@ local function initialize()
 			table.remove(store.errors,i)
 			if CPAPI.JournalEvidenceLoss then CPAPI.JournalEvidenceLoss('error',{},'invalid saved row') end
 		else
-			row.count=tonumber(row.count) or 1
+			row.count=CPAPI.JournalSavedCount and CPAPI.JournalSavedCount(row) or tonumber(row.count) or 1
 			row.session=tonumber(row.session) or 0
 			row.first=tonumber(row.first) or 0;row.last=tonumber(row.last) or row.first
 			if row.version==version and row.build==build and type(row.signature)=='string' then index[row.signature]=row end

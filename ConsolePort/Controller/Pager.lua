@@ -282,13 +282,21 @@ function Pager:UPDATE_BONUS_ACTIONBAR()
 	for i = 1, GetNumShapeshiftForms() do
 		local _, isActive, _, spellID = GetShapeshiftFormInfo(i);
 		if isActive then
+			if CPAPI and CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('actionStance','observed',i,GetBonusBarIndex(),'form to bonus index') end
 			return db:TriggerEvent('OnUpdateShapeshiftForm', spellID, GetBonusBarIndex(), i)
 		end
 	end
+	if CPAPI and CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('actionStance','observed','no active form',GetBonusBarIndex()) end
 	return db:TriggerEvent('OnUpdateShapeshiftForm', nil)
 end
 
 function Pager:OnActionPageChanged(newstate)
+	if CPAPI and CPAPI.JournalCheckpoint and self.GetAttribute then
+		local page = CPAPI.Scrub(self:GetAttribute('actionpage'))
+		local expected = CPAPI.Scrub(newstate)
+		CPAPI.JournalCheckpoint('actionPage', (not page or not expected) and 'unverified'
+			or tostring(page)==tostring(expected) and 'observed' or 'mismatch',expected,page,'secure page')
+	end
 	db:TriggerEvent('OnActionPageChanged', newstate)
 end
 -- Vehicle-only chords must choose from the current page at the input edge.

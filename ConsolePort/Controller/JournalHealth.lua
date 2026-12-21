@@ -128,6 +128,7 @@ function H.ResurrectionStage(stage,button)
  end)
 end
 function checks.MERCHANT_SHOW()
+ if CPAPI.ServiceOnly and CPAPI.ServiceOnly('Vendor') then return end
  if not MerchantFrame or not MerchantFrame:IsShown() or not CanMerchantRepair() then return end
  local cost,ok=GetRepairAllCost()
  if not ok or cost<=0 then return end

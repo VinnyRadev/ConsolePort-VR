@@ -69,11 +69,206 @@ local function startQuestie()
   api.RegisterOnReady(activateQuestie)
  else CPAPI.JournalInterfaceState('Questie','initialization','readiness unavailable') end
 end
+-- LayerSwap 1.14.84: only its published binding and slash commands own operations.
+-- The two draggable mini buttons remain HUD roots, never permanent cursor panels.
+local _, database = ...
+local observer = CreateFrame('Frame')
+local function enableLayers()
+ if not CPAPI.IsCamelotVersion then return end
+ local function note(key,stage,action,result,detail)
+  if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint(key,stage,action,result,detail) end
+ end
+ local function available()
+  return C_AddOns.IsAddOnLoaded('LayerSwap') and type(LayerSwap_PanelKey)=='function'
+   and type(LayerSwap_SwapKey)=='function' and SlashCmdList and type(SlashCmdList.LAYERSWAP)=='function'
+ end
+ if not available() then note('layerSwap','unavailable','Forever','incompatible interface');return end
+ local api={Available=available}
+ local actions={
+  {'panel','Layer Swap panel','INV_Misc_Map_01'},
+  {'swap','Request layer swap','Spell_Arcane_Blink'},
+  {'stop','Stop asking for a swap','Spell_ChargeNegative'},
+  {'host','Toggle hosting','INV_BannerPVP_02'},
+  {'status','Show swap status','INV_Misc_Note_01'},
+  {'mini','Toggle floating bar','INV_Misc_Spyglass_03'},
+  {'guild','Request guild swap','INV_Shirt_GuildTabard_01'},
+ }
+ local commands={}
+ api.entries={}
+ for i,row in ipairs(actions) do
+  commands[row[1]]=true
+  api.entries[i]={type='custom',layerSwap=row[1],label=row[2],image='Interface\\Icons\\'..row[3]}
+ end
+ local panels={'LayerSwapPanel','LayerSwapMenu','LayerSwapSettingsMenu','LayerSwapOptions','LayerSwapBackBox'}
+ roots.LayerSwap={'LayerSwapMini','LayerSwapMiniLogo','LibDBIcon10_LayerSwap',unpack(panels)}
+ local function safe(f) return f and not f:IsForbidden() and not f:IsProtected() end
+ local function shown(f) return safe(f) and f:IsVisible() or false end
+ local function state()
+  return (shown(LayerSwapPanel) and 'panel ' or '')..(shown(LayerSwapMenu) and 'menu ' or '')..
+   (shown(LayerSwapMini) and 'mini' or 'mini hidden')
+ end
+ local watching={}
+ local queued
+ local function register()
+  queued=nil
+  local stack=ConsolePortUIStackHandler
+  local cursor=database and database.Cursor
+  for _,id in ipairs(panels) do
+   local f=_G[id]
+   if stack and stack.ObserveAddonWindow and safe(f) and not watching[f] then
+    watching[f]=true
+    stack:ObserveAddonWindow(f)
+    local function changed()
+     local visible=shown(f)
+     note('layerPanel',visible and 'shown' or 'hidden',id,state())
+     CPAPI.Next(function()
+      local node=cursor and cursor.GetCurrentNode and cursor:GetCurrentNode()
+      local focus=node and not node:IsForbidden() and node:IsVisible() and stack.GetVisibleOwner and stack:GetVisibleOwner(node)
+      note('layerPanel','focus check',id,focus==f and 'inside' or focus and 'other visible window' or 'no visible focus',
+       shown(f) and 'open' or 'closed')
+     end)
+    end
+    f:HookScript('OnShow',changed)
+    f:HookScript('OnHide',changed)
+    if shown(f) then changed() end
+   end
+  end
+  for _,f in pairs({LayerSwapMini,LayerSwapMiniLogo}) do
+   if safe(f) then CPAPI.ObserveCompatibilityControl('LayerSwap',f) end
+  end
+ end
+ function api.Refresh()
+  if not queued then queued=true;CPAPI.Next(register) end
+ end
+ local ticket
+ local function logRows()
+  return type(LayerSwapDB)=='table' and type(LayerSwapDB.log)=='table' and LayerSwapDB.log
+ end
+ -- Never infer a swap from group membership, a pending request, or an invitation.
+ -- Match only a fresh host/guest receipt for this two-person party. No names
+ -- are copied into the Journal or retained after the event.
+ function api.SwapParty(joined,stamp)
+  local rows=logRows()
+  if not rows then return false end
+  local left
+  for i=#rows,math.max(1,#rows-31),-1 do
+   local e=rows[i]
+   if type(e)=='table' and type(e.g)=='number' and e.g<=stamp and stamp-e.g<10 then
+    if joined and stamp-e.g<.02 and (e.kind=='joinedHost' or e.kind=='joined') and GetNumGroupMembers()==2 and not IsInRaid() then
+     local member=CPAPI.Scrub(UnitName('party1'))
+     if member and e.a==member then
+      if e.kind=='joined' and CPAPI.Scrub(UnitIsGroupLeader('player')) then return true end
+      local book=LayerSwapDB.book
+      local host=type(book)=='table' and book[member]
+      if type(host)=='table' and type(host.hAt)=='number' and time()-host.hAt>=0 and time()-host.hAt<=60
+       and CPAPI.Scrub(UnitIsGroupLeader('party1')) then return true end
+     end
+    elseif not joined then
+     if e.kind=='joinedHost' or e.kind=='joined' then return false end
+     if e.kind=='left' and stamp-e.g<.02 then left=true end
+     if left and e.kind=='autoLeave' and e.c=='moved' then return true end
+    end
+   end
+  end
+  return false
+ end
+ local function finish(result)
+  if not ticket then return end
+  note('layerSwap',result=='request rejected or dropped' and 'rejected' or 'observation',ticket.action,result,'addon evidence only')
+  ticket.timer:Cancel()
+  ticket=nil
+  observer:UnregisterEvent('GROUP_ROSTER_UPDATE')
+  observer:UnregisterEvent('PLAYER_TARGET_CHANGED')
+  observer:UnregisterEvent('PLAYER_ENTERING_WORLD')
+ end
+ function api.Observe()
+  if not ticket then return end
+  local rows=logRows()
+  if not rows or #rows<ticket.mark then return finish('history unavailable') end
+  for i=math.max(ticket.mark+1,#rows-31),#rows do
+   local e=rows[i]
+   if type(e)=='table' then
+    if e.kind=='swapped' then return finish('addon observed layer change, attribution unverified') end
+    if e.kind=='ask' then
+     if e.a=='not asked' or e.a=='refused by the realm' or e.a=='dropped' then
+      return finish('request rejected or dropped')
+     elseif e.a=='sent' or e.a=='sent by you' or e.a=='sent in guild' then
+      ticket.sent=true
+    note('layerSwap','request',ticket.action,'sent, change unverified')
+     end
+    end
+   end
+  end
+  ticket.mark=#rows
+ end
+ -- A layer request justifies showing the next invitation for review.
+ -- It never authenticates the inviter or authorizes acceptance.
+ function api.OfferPending()
+  if not ticket or ticket.offered then return end
+  api.Observe()
+  if ticket and ticket.sent then ticket.offered=true;return true end
+ end
+ local function request(action)
+  finish('superseded, unverified')
+  local rows=logRows()
+  if not rows then return end
+  ticket={mark=#rows,action=action}
+  observer:RegisterEvent('GROUP_ROSTER_UPDATE')
+  observer:RegisterEvent('PLAYER_TARGET_CHANGED')
+  observer:RegisterEvent('PLAYER_ENTERING_WORLD')
+  ticket.timer=C_Timer.NewTimer(90,function() api.Observe();finish('no verified change') end)
+ end
+ function api.Widget(frame,edge,button)
+  note('layerWidget',edge,frame:GetName() or 'control',button,state())
+  if edge=='down' and button=='LeftButton' and not ticket and
+   (frame==LayerSwapPanelSwapButton or (frame==LayerSwapMiniLogo and LayerSwapDB and LayerSwapDB.miniSwap~=false)) then
+   request('widget intent')
+  end
+  if edge=='click' then api.Refresh();api.Observe() end
+ end
+ function api.Run(action)
+  if not commands[action] or not available() or InCombatLockdown() then
+   note('layerAction','restricted',action,InCombatLockdown() and 'combat' or 'unsupported')
+   if UIErrorsFrame then UIErrorsFrame:AddMessage('Layer Swap unavailable or in combat.',1,.65,0) end
+   return false
+  end
+  local initial=state()
+  note('layerAction','input',action,initial)
+  if action=='swap' or action=='guild' then request(action) end
+  local ok,err
+  if action=='panel' then ok,err=pcall(LayerSwap_PanelKey)
+  else ok,err=pcall(SlashCmdList.LAYERSWAP,action) end
+  if not ok then
+   finish('interrupted')
+   note('layerAction','rejected',action,'handler error')
+   geterrorhandler()(err)
+   return false
+  end
+  api.Refresh()
+  api.Observe()
+  if action=='stop' then finish('stop dispatched, result unverified') end
+  local result=state()
+  if action=='host' and type(LayerSwapDB)=='table' then
+   result=LayerSwapDB.hosting==false and 'hosting preference off' or 'hosting preference on or default'
+  end
+  note('layerAction','dispatched',action,result,initial)
+  return true
+ end
+ CPAPI.LayerSwap=api
+ if hooksecurefunc then
+  hooksecurefunc('LayerSwap_PanelKey',api.Refresh)
+  hooksecurefunc('LayerSwap_SwapKey',api.Refresh)
+ end
+ note('layerSwap','ready','Forever','public interfaces available')
+ api.Refresh()
+ if database and database.TriggerEvent then database:TriggerEvent('OnLayerSwapReady') end
+end
 local function loaded(id)
  local key = ids[id]
  if not key or seen[id] then return end
  seen[id],loadedTargets[key] = true,true
  if id=="Questie" then startQuestie() end
+ if id=="LayerSwap" then enableLayers() end
  watchManagedWindows()
  prefixes[aliases[id] or id]=key
  for _, name in ipairs(roots[key] or {}) do pointerRoots[name] = key end
@@ -82,10 +277,13 @@ local function loaded(id)
  CPAPI.JournalInterfaceState(key,'package',id)
  CPAPI.JournalInterfaceState(key,'packageVersion',C_AddOns.GetAddOnMetadata(id,'Version') or 'unknown')
 end
-local observer = CreateFrame('Frame')
 observer:RegisterEvent('PLAYER_LOGIN')
 observer:RegisterEvent('ADDON_LOADED')
 observer:SetScript('OnEvent',function(_,event,id)
+ if event~='PLAYER_LOGIN' and event~='ADDON_LOADED' then
+  if CPAPI.LayerSwap then CPAPI.LayerSwap.Observe();CPAPI.LayerSwap.Refresh() end
+  return
+ end
  if event=='ADDON_LOADED' then
   if ids[id] and IsLoggedIn() then loaded(id) end
   return
@@ -115,13 +313,20 @@ function CPAPI.ObserveCompatibilityControl(id,node)
  if not id or not node or watched[node] or node:IsForbidden() or node:IsProtected() then return end
  if not node:IsObjectType('Button') or not node:GetScript('OnClick') then return end
  watched[node]=true
+ local layer=id=='LayerSwap' and CPAPI.LayerSwap
+ if layer and node:GetScript('OnDragStart') then
+  node:HookScript('OnDragStart',function(f) layer.Widget(f,'drag','start') end)
+  node:HookScript('OnDragStop',function(f) layer.Widget(f,'drag','stop') end)
+ end
  local prior, hadPress
- node:HookScript('OnMouseDown',function(self)
+ node:HookScript('OnMouseDown',function(self,button)
+  if layer then layer.Widget(self,'down',button) end
   hadPress=true
   prior=self.GetChecked and CPAPI.Scrub(self:GetChecked())
   CPAPI.JournalInterfaceState(id,'activation','press observed')
  end)
- node:HookScript('OnClick',function(self)
+ node:HookScript('OnClick',function(self,button)
+  if layer then layer.Widget(self,'click',button) end
   local now=self.GetChecked and CPAPI.Scrub(self:GetChecked())
   local changed=hadPress and type(prior)=='boolean' and type(now)=='boolean' and now~=prior
   prior,hadPress=nil,nil

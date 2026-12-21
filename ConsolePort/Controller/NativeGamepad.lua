@@ -28,6 +28,7 @@ local function InitializeTargeting()
 		local held = ( state ~= TARGETING_NONE );
 		if ( self.held == held ) then return end;
 		self.held = held;
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('directionalAim',held and 'input' or 'released','native',state) end
 		db:TriggerEvent('OnAimHold', held)
 		if not held then
 			db.Radial:ReleaseStick('Camera', tonumber(GetCVar(ANALOG_DEADZONE)) or 0)
@@ -59,7 +60,8 @@ local function InitializeTargeting()
 			C_GamepadTargeting.Enable()
 			return Targeting:OnHoldChanged(GamepadTargetingState.BOTH);
 		end
-		C_GamepadTargeting.Disable()
+		local selected=CPAPI.Scrub(C_GamepadTargeting.Disable())
+		if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('directionalPick','released','Any',selected) end
 		Targeting:OnHoldChanged(TARGETING_NONE)
 	end)
 

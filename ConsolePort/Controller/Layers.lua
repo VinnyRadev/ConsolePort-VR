@@ -613,9 +613,19 @@ end
 
 function Layers:OnNewBindings(bindings)
 	local blocked, batch = db.Gamepad.Index.Modifier.Blocked, {};
+	local directions={}
 	self:Execute([[ wipe(STORED) ]])
 	for button, set in pairs(bindings or db.Gamepad:GetBindings()) do
 		for prefix, binding in pairs(set) do
+			if CPAPI.DirectionalBinding and (GAMEPAD_CONTEXT or button=='PADLSHOULDER' or button=='PADRSHOULDER') then
+				local key=prefix..button
+				local proxy=CPAPI.DirectionalBinding(binding,key)
+				if proxy then directions[key]=binding;binding=proxy end
+			end
+			if CPAPI.DirectionalActions and CPAPI.DirectionalActions[binding] then
+				local key=prefix..button
+				directions[key]=directions[key] or binding
+			end
 			if ( binding and binding ~= '' and not blocked[prefix..button] and not IsContextAction(binding) ) then
 				batch[#batch + 1] = CPAPI.FormatSecureBody({
 					layer = prefix; button = button; binding = binding;
@@ -634,6 +644,7 @@ function Layers:OnNewBindings(bindings)
 	if ( #batch > 0 ) then
 		self:Execute(table.concat(batch))
 	end
+	CPAPI.DirectionalKeys=directions
 	self:OnSettingsChanged()
 end
 

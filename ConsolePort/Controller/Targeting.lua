@@ -126,6 +126,11 @@ local function GetUnitPlate()
 end
 
 local gathering = {}
+local Active, isWaiting, focusTimer, expiryTimer = {};
+local function invalidate()
+	if focusTimer then focusTimer:Cancel();focusTimer=nil end
+	Active.source,Active.guid=nil,nil
+end
 local function Detach()
 	if gathering.guid then gathering.stop() end
 	Undecorate()
@@ -136,6 +141,23 @@ local function Detach()
 	end
 end
 
+local function forget()
+	Detach()
+	Shown.unit,Shown.guid,Shown.plate=nil,nil,nil
+end
+local function dismiss(reason)
+	local owned=Shown.guid and GameTooltip:IsOwned(Shown.owner)
+	invalidate()
+	forget()
+	if not owned then return end
+	local bar=GameTooltipStatusBar
+	if bar and bar:GetParent()==GameTooltip then bar:Hide() end
+	GameTooltip:Hide()
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('unitTooltip',GameTooltip:IsShown() and 'unverified' or 'observed',reason,'owner released') end
+end
+local function empty()
+	return GameTooltip.NumLines and CPAPI.Scrub(GameTooltip:NumLines())==0
+end
 local function Mount()
 	local plate = Shown.plate;
 	local nameplate = plate and GetNamePlateForUnit(Shown.unit);
@@ -165,7 +187,13 @@ end
 
 local function ShowUnit(unit, guid, plate)
 	Place(unit, guid, plate)
-	return GameTooltip:SetUnit(unit)
+	-- SetUnit can hide the empty native body before the object-name fallback.
+	isPlacing=true
+	local ok,shown=pcall(GameTooltip.SetUnit,GameTooltip,unit)
+	isPlacing=nil
+	if not ok then error(shown,0) end
+	if empty() then return false end
+	return shown
 end
 
 local function IsShownUnit(unitID)
@@ -185,12 +213,16 @@ function Targeting:OnTooltipPlateAdded(unitID)
 end
 
 function Targeting:NAME_PLATE_UNIT_REMOVED(unitID)
+	if isMounted and (not IsShownUnit(Shown.unit) or not GameTooltip:IsOwned(Shown.owner)) then
+		return dismiss('plate lost')
+	end
 	if ( isMounted and IsShownUnit(unitID) ) then
 		local resource = gathering.guid
 		local unit, isStillShown = Shown.unit, IsShownUnit(Shown.unit);
 		SetDefaultAnchor()
 		if isStillShown then
 			GameTooltip:SetUnit(unit)
+			if empty() then return dismiss('empty plate') end
 			if resource and GameTooltip:IsShown() then gathering.append(resource) end
 		end
 	end
@@ -199,8 +231,6 @@ end
 ---------------------------------------------------------------
 -- Sources
 ---------------------------------------------------------------
-local Active, isWaiting, focusTimer, expiryTimer = {};
-
 local function IsTooltipAvailable()
 	return not ConsolePort:IsCursorActive()
 		and ( GameTooltip:IsOwned(UIParent)
@@ -219,14 +249,23 @@ local function ShowUnitWhenFocused(unit, guid)
 		return ShowUnit(unit, guid, plate)
 	end
 	if GameTooltip:IsOwned(UIParent) then
+		isPlacing=true
+		forget()
 		GameTooltip:Hide()
+		isPlacing=nil
 	end
-	focusTimer = C_Timer.NewTimer(delay, function()
-		focusTimer = nil;
-		if ( GetUnitGUID(unit) == guid and IsTooltipAvailable() ) then
-			ShowUnit(unit, guid, plate)
+	local pending
+	pending = C_Timer.NewTimer(delay, function()
+		if focusTimer~=pending then return end
+		focusTimer=nil
+		if not Active.source or Active.source.unit~=unit or Active.guid~=guid or
+			Active.source:Poll(GetTime())~=guid or not IsTooltipAvailable() then
+			invalidate()
+			return
 		end
+		if ShowUnit(unit,guid,plate)==false then dismiss('focus unavailable') end
 	end)
+	focusTimer=pending
 end
 
 local function GetExpiry(since)
@@ -298,7 +337,7 @@ function Targeting:UpdateTooltip()
 	end
 	Interact:SetNamePlateShown(source == Interact)
 	isWaiting = source and not IsTooltipAvailable() or nil;
-	if isWaiting then return end;
+	if isWaiting then dismiss('focus transferred');return end;
 
 	if ( expiry and expiry < math.huge ) then
 		expiryTimer = C_Timer.NewTimer(expiry - now, function()
@@ -310,6 +349,10 @@ function Targeting:UpdateTooltip()
 	if gathering.dirty and source==Interact and gathering.guid==guid then
 		Active.guid=nil -- same token, new skill or equipment. Preserve the original expiry.
 	end
+	if shown and not focusTimer and (not IsShowingActive() or empty() or not IsShownUnit(Shown.unit)) then
+		dismiss('stale unit')
+		shown=nil
+	end
 	if ( source and shown and source.unit == shown.unit and guid == Active.guid ) then
 		Active.source = source;
 		return;
@@ -319,16 +362,12 @@ function Targeting:UpdateTooltip()
 		focusTimer = focusTimer:Cancel()
 	end
 	if not source then
-		if gathering.guid then gathering.stop() end
-		if IsShowingActive() then
-			GameTooltip:FadeOut()
-		end
-		Active.source, Active.guid = nil, nil;
-		return;
+		if Shown.guid or Active.source then dismiss('source ended') end
+		return
 	end
 	Active.source, Active.guid = source, guid;
 	if ( source:Show(guid) == false ) then
-		Active.source, Active.guid = nil, nil;
+		dismiss('no unit or object text')
 	end
 end
 
@@ -339,20 +378,32 @@ function Targeting:OnTooltipSourceChanged()
 end
 
 hooksecurefunc(GameTooltip, 'SetOwner', function()
-	if isPlacing then return end;
-	Detach()
-	if Active.source then
-		Active.source, Active.guid, isWaiting = nil, nil, true;
-	end
+	if isPlacing then return end
+	if Active.source then isWaiting=true end
+	invalidate()
+	forget()
 end)
-
 GameTooltip:HookScript('OnHide', function()
-	if isPlacing then return end;
-	Detach()
-	if isWaiting then
-		Targeting:RequestTooltipUpdate()
-	end
+	if isPlacing then return end
+	invalidate()
+	forget()
+	if isWaiting then Targeting:RequestTooltipUpdate() end
 end)
+-- ClearLines also runs during a valid native rebuild. Inspect only the final owner and body.
+local function checkBody()
+	if Shown.guid and GameTooltip:IsOwned(Shown.owner) and
+		(empty() or not IsShownUnit(Shown.unit)) then dismiss('unit cleared') end
+end
+if GameTooltip.HasScript and GameTooltip:HasScript('OnTooltipCleared') then
+	local queued
+	GameTooltip:HookScript('OnTooltipCleared',function()
+		if isPlacing or queued or not Shown.guid then return end
+		queued=true
+		RunNextFrame(function() queued=nil;checkBody() end)
+	end)
+end
+Targeting.PLAYER_REGEN_DISABLED=checkBody
+Targeting:RegisterEvent('PLAYER_REGEN_DISABLED')
 
 ---------------------------------------------------------------
 -- Direct proxy updates
@@ -364,7 +415,234 @@ end
 ---------------------------------------------------------------
 -- Data loading
 ---------------------------------------------------------------
+-- The native directional selector also exists without the Camelot UI manager.
+-- The target token can change for unrelated reasons. Record it separately.
+local function aimTrace(phase, mode, observed)
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint('directionalAim',phase,mode,observed) end
+end
+local holdActions = {
+	GAMEPADLEFTTARGETMODIFIER='Friendly', GAMEPADRIGHTTARGETMODIFIER='Hostile',
+	['CLICK ConsolePortTargetFriendly:LeftButton']='Friendly',
+	['CLICK ConsolePortTargetHostile:LeftButton']='Hostile',
+}
+CPAPI.DirectionalActions=holdActions
+local function useProxy()
+	if CPAPI.IsCamelotVersion and CPAPI.GamepadBindingContext and C_KeyBindings and C_KeyBindings.IsBindingContextActive then
+		local ok,active=pcall(C_KeyBindings.IsBindingContextActive,CPAPI.GamepadBindingContext)
+		return ok and CPAPI.Scrub(active)==false and not CPAPI.IsNativeNavigationActive()
+	end
+	return false
+end
+-- A stored core assignment survives Blizzard's gamepad UI being switched off.
+-- Only translate that inactive owner in the secure layer. Never edit the user's key.
+function CPAPI.DirectionalBinding(action,key)
+	-- Older profiles bind the stock commands directly. Translate only the
+	-- two matching plain shoulders. Saved keys and other shortcuts stay intact.
+	local direct = key=='PADLSHOULDER' and action=='TARGETNEARESTFRIEND' and 'Friendly'
+		or key=='PADRSHOULDER' and action=='TARGETNEARESTENEMY' and 'Hostile'
+	if direct and CPAPI.CanTargetAny() and Enum.GamepadTargetingFilters[direct]~=nil
+		and (CPAPI.IsRetailVersion or useProxy()) then
+		return 'CLICK ConsolePortTarget'..direct..':LeftButton'
+	end
+	local mode=holdActions[action]
+	if mode and Targeting.directionalReady and useProxy() and Enum.GamepadTargetingFilters[mode]~=nil then
+		return 'CLICK ConsolePortTarget'..mode..':LeftButton'
+	end
+end
+local pressed, owner = {}, nil
+local function tapNote(phase,mode,detail,press)
+	if CPAPI.JournalCheckpoint then CPAPI.JournalCheckpoint(press and 'directionalPress' or 'directionalTap',phase,mode,detail) end
+end
+local sequence=0
+local function tapTarget()
+	return UnitGUID and CPAPI.Scrub(UnitGUID('target'))
+end
+local function nearestMacro(mode)
+	return mode=='Friendly' and '/targetfriend' or '/targetenemy'
+end
+local function finishRelease(button,mode,picked)
+	if button.nearestOnPress then return end
+	if not mode or mode=='Any' then return end
+	-- Match native release semantics. Time and stick travel alone do not
+	-- establish a selection. An overlap, cancellation or changed target wins.
+	if Targeting.multiple or Targeting.aimChanged then
+		return tapNote('preserved',mode,Targeting.multiple and 'paired input' or 'target changed')
+	end
+	if picked~=false then return tapNote('preserved',mode,picked and 'directional pick' or 'pick unknown') end
+	if InCombatLockdown() or CPAPI.IsCamelotVersion and not useProxy() then
+		return tapNote('restricted',mode,InCombatLockdown() and 'combat, proxy cannot arm release' or 'native owner changed')
+	end
+	-- Only the original hardware release is authorized. Do not retain a macro
+	-- on the button between clicks, or schedule a protected action.
+	button.tapMode,button.beforeTap=mode,tapTarget()
+	button:SetAttribute('macrotext',nearestMacro(mode))
+	tapNote('requested',mode,Targeting.aimMoved and 'stick, no pick' or 'no pick')
+end
+local pendingSetup
+local function finishSetup()
+	if pendingSetup and not next(pressed) then
+		local update=pendingSetup
+		pendingSetup=nil
+		db:RunSafe(update)
+	end
+end
+local function tapReadback(button)
+	local mode=button.tapMode
+	if not mode then return finishSetup() end
+	local press=button.nearestOnPress
+	if not press and not InCombatLockdown() then button:SetAttribute('macrotext',nil) end
+	local before=button.beforeTap
+	button.tapMode,button.beforeTap=nil,nil
+	tapNote('dispatched',mode,press and 'press passed secure handler' or 'release passed secure handler',press)
+	sequence=sequence+1
+	local stamp=sequence
+	if RunNextFrame then RunNextFrame(function()
+		if stamp~=sequence then return end
+		local after=tapTarget()
+		local check=mode=='Friendly' and UnitCanAssist or UnitCanAttack
+		local matched=after and check and CPAPI.Scrub(check('player','target'))
+		tapNote(after and after~=before and matched and 'observed' or 'unverified',mode,
+			not after and 'empty or restricted' or after==before and 'unchanged' or matched and 'changed matching target' or 'relation unconfirmed',press)
+	end) end
+	finishSetup()
+end
+local function releaseAim(reason)
+	local mode = Targeting.aimMode
+	if not mode then return end
+	Targeting.aimMode,owner = nil,nil
+	local ok,result=pcall(C_GamepadTargeting.Disable)
+	local picked = ok and CPAPI.Scrub(result)
+	if reason~='released' or not ok or picked~=false then
+		-- A later directional pick or cancellation cannot verify the initial action.
+		sequence=sequence+1
+	end
+	if not ok then aimTrace('rejected',mode,'disable rejected') end
+	db:TriggerEvent('OnAimHold',false)
+	db.Radial:ReleaseStick('Camera',tonumber(GetCVar('GamepadTargetingAnalogDeadzone')) or 0)
+	if CPAPI.JournalCheckpoint then
+		CPAPI.JournalCheckpoint('directionalResult',ok and reason or 'rejected',mode,ok and (picked==true and 'native pick' or picked==false and 'no native pick' or 'unverified') or 'disable rejected','hold cleared')
+	end
+	aimTrace(reason,mode,picked==true and 'native selection' or picked==false and 'no native pick' or 'unverified')
+	if ok then return picked end
+end
+
+local function cancelHold(reason)
+	pressed.Friendly,pressed.Hostile=nil,nil
+	releaseAim(reason)
+	finishSetup()
+end
+local function refreshHoldOwner()
+	local proxy=useProxy()
+	if Targeting.usingProxy==proxy then return end
+	Targeting.usingProxy=proxy
+	if CPAPI.DirectionalKeys and db.Layers and db.Gamepad then
+		db.Layers:OnNewBindings(db.Gamepad:GetBindings(true))
+		db.Layers:Refresh()
+	end
+end
+local function setupDirectional()
+	if Targeting.directionalReady then return end
+	Targeting.directionalReady = true
+	local filters = Enum.GamepadTargetingFilters
+	local buttons={}
+	local function configureNearest()
+		-- Configure one secure edge before combat. The native selector is
+		-- independent and still reports its own result when released.
+		if next(pressed) then pendingSetup=configureNearest;return end
+		local press=db('trgtNearestOnPress')~=false
+		local swap=CPAPI.IsCamelotVersion and GetCVar('GamepadSwapTargetModifiers')=='1'
+		for mode,button in pairs(buttons) do
+			local side=swap and (mode=='Friendly' and 'Hostile' or 'Friendly') or mode
+			button.nearestOnPress,button.nearestSide=press,side
+			button:SetAttribute('useOnKeyDown',press)
+			button:SetAttribute('macrotext',press and nearestMacro(side) or nil)
+		end
+	end
+	for _,kind in ipairs({'Friendly','Hostile','Any'}) do
+		local mode = kind
+		local filter = mode=='Any' and filters.All or filters[mode]
+		if filter~=nil and (mode~='Any' or not CPAPI.IsCamelotVersion) then
+			local button = CreateFrame('Button','$parentTarget'..mode,ConsolePort,'SecureActionButtonTemplate')
+			button:RegisterForClicks('AnyDown','AnyUp')
+			if mode=='Any' then
+				local macros = { '/targetenemy\n/cleartarget [dead,nohelp]', '/targetfriend' }
+				local function update()
+					button:SetAttribute('macrotext',macros[db('trgtAnyTabTarget')] or '')
+				end
+				button:SetAttribute('type','macro')
+				button:SetAttribute('useOnKeyDown',true)
+				update()
+				db:RegisterSafeCallback('Settings/trgtAnyTabTarget',update,button)
+			end
+			if mode~='Any' then
+				button:SetAttribute('type','macro')
+				buttons[mode]=button
+				button:SetScript('PostClick',tapReadback)
+			end
+			button:SetScript('PreClick',function(_,_,down)
+				local intended=button.nearestSide or mode
+				if not down and mode~='Any' then
+					pressed[mode]=nil
+					if owner==mode then
+						local releasedMode=Targeting.aimMode
+						finishRelease(button,releasedMode,releaseAim('released'))
+					end
+					return
+				end
+				if down and button.nearestOnPress then
+					button.tapMode,button.beforeTap=intended,tapTarget()
+					tapNote('requested',intended,InCombatLockdown() and 'combat press' or 'press',true)
+				end
+				if CPAPI.IsCamelotVersion then
+					if pressed[mode] then return end
+					if not useProxy() then aimTrace('restricted',mode,'context changed');return end
+					pressed[mode]=true
+					if pressed.Friendly and pressed.Hostile then releaseAim('cancelled');return end
+				end
+				if down then
+					if Targeting.aimMode==intended then return end
+					releaseAim('replaced')
+					if mode~='Any' then pressed[mode]=true end
+					Targeting.aimMoved,Targeting.aimChanged=false,false
+					Targeting.multiple=pressed.Friendly and pressed.Hostile
+					Targeting.lastHoldInput=GetTime and GetTime()
+					aimTrace('input',intended,'stick')
+					local desired=intended==mode and filter or filters[intended]
+					if desired==nil or not pcall(C_GamepadTargeting.SetFilter,desired) or not pcall(C_GamepadTargeting.Enable) then
+						pressed[mode]=nil
+						aimTrace('rejected',intended,'native request rejected')
+						return
+					end
+					Targeting.aimMode,owner=intended,mode
+					db:TriggerEvent('OnAimHold',true)
+					aimTrace('requested',intended,'awaiting selection')
+				elseif Targeting.aimMode==mode then releaseAim('released') end
+			end)
+		end
+	end
+	configureNearest()
+	db:RegisterSafeCallback('Settings/trgtNearestOnPress',configureNearest,Targeting)
+	if CPAPI.IsCamelotVersion then
+		if CVarCallbackRegistry and CVarCallbackRegistry.RegisterCallback then
+			CVarCallbackRegistry:RegisterCallback('GamepadSwapTargetModifiers',function()
+				db:RunSafe(configureNearest)
+			end,Targeting)
+		end
+		refreshHoldOwner()
+		db:RegisterCallback('OnNativeNavigationChanged',function()
+			cancelHold('context')
+			db:RunSafe(refreshHoldOwner)
+		end,Targeting)
+	end
+	db:RegisterCallback('OnCursorShow',function() cancelHold('cursor') end,Targeting)
+	db:RegisterCallback('OnControllerDisconnected',function() cancelHold('disconnect') end,Targeting)
+	db:RegisterCallback('OnDesktopInputChanged',function(_,desktop) if desktop then cancelHold('desktop') end end,Targeting)
+	Targeting.PLAYER_LEAVING_WORLD = function() cancelHold('leaving') end
+	Targeting:RegisterEvent('PLAYER_LEAVING_WORLD')
+end
+
 function Targeting:OnDataLoaded()
+	if (CPAPI.IsRetailVersion or CPAPI.IsCamelotVersion) and CPAPI.CanTargetAny and CPAPI.CanTargetAny() then db:RunSafe(setupDirectional) end
 	for varID, proxy in pairs(self.DirectProxy) do
 		proxy:Set(db(varID))
 	end
@@ -385,6 +663,13 @@ function Targeting:PLAYER_SOFT_FRIEND_CHANGED()
 end
 
 function Targeting:PLAYER_TARGET_CHANGED()
+	if Aim.held then
+		if self.aimMode then self.aimChanged=true end
+		local present=CPAPI.Scrub(UnitExists('target'))
+		local eligible=present and (self.aimMode=='Friendly' and UnitCanAssist or self.aimMode=='Hostile' and UnitCanAttack)
+		local match=eligible and CPAPI.Scrub(eligible('player','target'))
+		aimTrace('target event',self.aimMode or 'native',not present and 'empty or restricted' or match and 'matching relation' or 'present, eligibility unverified')
+	end
 	Aimed.guid = nil;
 	self:RequestTooltipUpdate()
 end
@@ -406,7 +691,7 @@ end
 
 db:RegisterCallback('OnAimHold', Targeting.OnAimHold, Targeting)
 db:RegisterCallbacks(Targeting.OnTooltipSourceChanged, Targeting,
-	'OnCursorHide',
+	'OnCursorShow','OnCursorHide',
 	'Settings/trgtAimTooltip',
 	'Settings/trgtEnemyTooltip',
 	'Settings/trgtFriendTooltip',

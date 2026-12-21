@@ -84,19 +84,44 @@ function CPAPI.JournalInternalFailure(stage,reason)
 end
 -- Keep losses separate from the 32-entry routine transition window. A summary
 -- is a locator, never a replacement for the original evidence.
+local scalar
 function audit.loss(kind,row,why)
 	local m=journal and journal.monitor
 	if type(m)~='table' then return end
 	local log=m.losses
 	if type(log)~='table' then log={};m.losses=log end
-	if #log>=32 then table.remove(log,1);audit.bump('expiredSummaries') end
+	-- A pressure summary belongs to one incident signature on one client build.
+ -- Keep first identity, last readbacks and count without rotating distinct failures.
+ if kind=='incident' and type(row)=='table' and type(row.signature)=='string' then
+  for i=#log,1,-1 do
+   local r=log[i]
+   if r.kind==kind and r.signature==row.signature and r.reason==why and r.version==row.version and
+      r.build==row.build and r.session==session then
+    r.repeats=math.min(65535,(r.repeats or 1)+1)
+    r.latestID=row.id;r.last=time();r.latestExpected=scalar(row.expected);r.latestObserved=scalar(row.observed)
+    m.evidenceLoss=(tonumber(m.evidenceLoss) or 0)+1
+    m.mergedLosses=(tonumber(m.mergedLosses) or 0)+1
+    return
+   end
+  end
+ end
+ if #log>=32 then
+  -- Rotate recovered summaries before unresolved evidence of equal age.
+  local drop=1
+  for i,sample in ipairs(log) do
+   if sample.reason=='recovered' or sample.outcome=='flow recovered' then drop=i;break end
+  end
+  table.remove(log,drop);audit.bump('expiredSummaries')
+ end
 	audit.bump('evidenceLoss')
 	local r=type(row)=='table' and row or {}
 	log[#log+1]={kind=kind,reason=why,session=session,origin=r.session or r.firstSession,
 		id=r.id,key=r.key or r.code or r.stage,source=r.source or r.site,version=r.version,build=r.build,
 		phase=r.phase,priority=r.priority or r.severity,count=r.count,signature=r.signature,
 		last=r.last,detail=type(r.detail)=='string' and r.detail:sub(1,96) or type(r.message)=='string' and r.message:sub(1,96) or nil,
-		outcome=r.outcome,partial=true}
+		trigger=scalar(r.trigger),prior=scalar(r.prior),route=scalar(r.route),attempt=scalar(r.attempt),
+  dispatched=scalar(r.dispatch),lastSession=scalar(r.lastSession),lastSerial=scalar(r.lastSerial),
+  outcome=r.outcome,partial=true,expected=scalar(r.expected),observed=scalar(r.observed),firstLoss=time()}
 end
 function CPAPI.JournalEvidenceLoss(...) pcall(audit.loss,...) end
 -- Bound retained field size, disclose the cut on the sample and distinguish
@@ -136,7 +161,7 @@ function CPAPI.JournalSignature(s)
 	if issecretvalue and issecretvalue(s) then return 'restricted' end
 	return type(s)=='string' and digest(s) or '-'
 end
-local function scalar(v,owner,field,limit)
+scalar=function(v,owner,field,limit)
 	if issecretvalue and issecretvalue(v) then
 		audit.bump('restricted')
 		if owner then owner.restricted=field or true end
@@ -223,6 +248,25 @@ local function history(limit)
 end
 -- Per-session ledger of transitions. Never snapshot text, frame objects or arbitrary action payloads.
 -- An ID identifies the local observation window, not a transaction ID from Blizzard.
+-- Leave ordinary rotation and incident priority intact. These exact, fixed
+-- names retain one summary and one session flow each under ordinary pressure.
+audit.fixed={
+ armorySource=true,adventureGoal=true,adventureRecipes=true,adventurePlan=true,adventureAssist=true,mapActivate=true,armorySource=true,transportPhase=true,itemMarket=true,itemOwnership=true,itemRecipes=true,ahHistory=true,ahHistoryView=true,ahCompare=true,ahCategory=true,ahBrowse=true,ahBrowseFocus=true,ahBrowseItem=true,roadPins=true,transportReadback=true,vehicleExit=true,roadOpen=true,worldBuff=true,
+ wellRested=true,collectionHealth=true,mountProjection=true,unitTooltip=true,auctionRow=true,adventureGrid=true,reactMana=true,bossVisit=true,bossRecovery=true,bossState=true,
+ adventureResume=true,settlement=true,serviceNeed=true,itemIntelligence=true,adventureReady=true,adventureHistory=true,adventureAtlas=true,
+ servicePrefs=true,serviceDisplay=true,layerSwap=true,layerWidget=true,layerPanel=true,layerAction=true,
+ bindingArt=true,rankBook=true,rankApply=true,junkRoute=true,junkConfirmation=true,junkNative=true,junkRemaining=true,junkCustom=true,panelTravel=true,junkResult=true,targetOwner=true,targetResult=true,directionalPress=true,directionalTap=true,directionalRoute=true,directionalResult=true,directionalStick=true,flightRoute=true,flightHistory=true,
+ padChoice=true,padCapability=true,padConflict=true,padBackup=true,padWrite=true,padGuard=true,padPreset=true,padRollback=true,
+ nativeInputSetting=true,rangedAction=true,swingDisplay=true,actionPage=true,actionStance=true,unitHold=true,raidNavigation=true,directionalAim=true,directionalPick=true,
+ popupOffer=true,placement=true,placementCast=true,placementRestore=true,
+ fishing=true,diarySurvival=true,diaryRescue=true,diaryEpisode=true,
+ flightChoice=true,flightStart=true,flightClock=true,flightSample=true,flightEnd=true,dockClock=true,
+ objectSparkle=true,repair=true,deposit=true,craftETA=true,itemCompact=true,itemCompare=true,roadOpen=true,mapRoute=true,squareMap=true,serviceGossip=true,
+}
+function audit.countWorkflow(k)
+ audit.bump('workflows')
+ if audit.fixed[k] then audit.bump('fixedWorkflows') end
+end
 do
 	local ledger, watch, serial, watching
 	local fault={anomaly=true,failed=true,rejected=true,mismatch=true,incomplete=true,stalled=true,timeout=true}
@@ -282,9 +326,18 @@ do
 	local function retain(x)
 		local log=ledger.incidents
 		if #log>=limit then
-			local i,rank,oldest
+			local i,rank,oldest,legacy
 			for j,r in ipairs(log) do
 				local weight=priority(r)
+    -- Historical high-priority rows must not starve the first current
+    -- failure on every other path. Preserve the last legacy row per key.
+    if r.legacy and not x.legacy and weight==3 and x.version==version and ledger.legacyReserve~=0 then
+     if not legacy then
+      legacy={}
+      for _,prev in ipairs(log) do if prev.legacy then legacy[prev.key]=(legacy[prev.key] or 0)+1 end end
+     end
+     if (legacy[r.key] or 0)>1 then weight=1 end
+    end
 				local at=tonumber(r.lastSerial) or 0
 				if not i or weight<rank or weight==rank and at<oldest then i,rank,oldest=j,weight,at end
 			end
@@ -293,6 +346,10 @@ do
 				return false
 			end
 			local old=table.remove(log,i)
+   if old.legacy and not x.legacy and priority(old)>priority(x) then
+    ledger.legacyReserve=math.max(0,(ledger.legacyReserve or 8)-1)
+    audit.bump('currentAdmissions')
+   end
 			if old.signature and lookup[old.signature]==old then lookup[old.signature]=nil end
 			if watch[old.key]==old then endWatch(old.key,'evicted');audit.bump('interruptedWatches') end
 			if lastFault[old.key]==old then lastFault[old.key]=nil end
@@ -308,6 +365,17 @@ do
 		ledger.serial=ledger.serial+1
 		return ledger.serial
 	end
+	-- A retained row proves at least one occurrence, never an exact total after damage.
+	function audit.savedCount(row,kind)
+		local n=tonumber(row.count)
+		if n and n>=1 and n<2147483647 and n%1==0 then return n end
+		if row.count~=nil then
+			row.countIncomplete=true
+			audit.bump('invalid');audit.loss(kind,{},'invalid occurrence count')
+		end
+		return 1
+	end
+	function CPAPI.JournalSavedCount(row) return audit.savedCount(row,'error') end
 	local function migrated(old)
 		for _,key in ipairs({'healthIssues','losses','interruptions'}) do
 			local t=old[key]
@@ -324,10 +392,16 @@ do
 		if log~=nil and type(log)~='table' then audit.bump('invalid');audit.loss('incident',{},'invalid list');return end
 		for i,x in ipairs(audit.dense(log or {},'incident')) do
 			if type(x)=='table' and type(x.key)=='string' and type(x.phase)=='string' then
-				x.session=tonumber(x.session) or tonumber(old.session)
-				x.version=x.version or old.version;x.build=x.build or old.build
-				x.client=x.client or ledger.client
-				x.count=tonumber(x.count) or 1
+				x.session=tonumber(x.session)
+				-- A prior session header cannot identify a still older incident.
+				local same=x.session and x.session==tonumber(old.session)
+				x.version=x.version or same and old.version or 'unknown'
+				x.build=x.build or same and old.build or 'unknown'
+				x.client=x.client or old.client or 'unknown'
+				if x.client=='unknown' or x.build=='unknown' or x.version=='unknown' then
+					x.originUnknown=true
+				end
+				x.count=audit.savedCount(x,'incident')
 				x.priority=(x.priority==3 or x.phase=='failed' or x.phase=='rejected') and 3 or 2
 				if old.schema~=5 then x.outcome='historical outcome unverified' end
 				x.after=type(x.after)=='table' and x.after or {}
@@ -490,11 +564,13 @@ do
 		end
 		local bad=fault[phase]
 		if not row then
-			if ledger.keys>=128 then
+			if not audit.fixed[k] and ledger.keys-(ledger.fixedKeys or 0)>=128 then
 				audit.bump('droppedKeys')
-				if not bad then return end
+				if not bad then audit.bump('filteredFlows');return end
+   audit.bump('overflowFaults')
 				row={runs=0}
 			else
+				if audit.fixed[k] then ledger.fixedKeys=(ledger.fixedKeys or 0)+1 end
 				ledger.keys=ledger.keys+1;row={runs=0};ledger.flows[k]=row
 			end
 		end
@@ -593,17 +669,26 @@ local function checkpoint(key,phase,expected,observed,detail,path)
 	if not journal then return end
 	if issecretvalue and (issecretvalue(key) or issecretvalue(phase)) then if audit then audit.bump('restricted') end;return end
 	if type(key)~='string' or type(phase)~='string' or #key>64 or #phase>96 then if audit then audit.bump('invalid') end;return end
+	if key=='secure' and phase=='rejected' and journal.auctionListings then
+		local rows=journal.auctionListings
+		local sale=rows[#rows]
+		local action=scalar(expected)
+		if sale and sale.session==session and not sale.finished and type(action)=='string'
+			and (action:find('PostItem',1,true) or action:find('PostCommodity',1,true)) then
+			sale.nearbyRestriction=action
+		end
+	end
 	local slots=journal.workflow114
 	if not slots then slots={};journal.workflow114=slots end
 	local row=slots[key]
 	if type(row)~='table' then
 		if audit and journal.monitor then
-			if journal.monitor.workflows>=192 then
-				audit.bump('droppedKeys')
+			if not audit.fixed[key] and journal.monitor.workflows-(journal.monitor.fixedWorkflows or 0)>=192 then
+				audit.bump('workflowSkips')
 				audit.transition(key,phase,scalar(detail),scalar(expected),scalar(observed))
 				return
 			end
-			audit.bump('workflows')
+			audit.countWorkflow(key)
 		end
 		row={};slots[key]=row
 	end
@@ -611,6 +696,30 @@ local function checkpoint(key,phase,expected,observed,detail,path)
 	row.omitted,row.partial,row.restricted,row.invalid,row.unsupported=nil,nil,nil,nil,nil
 	row.phase,row.expected,row.observed,row.detail=phase,scalar(expected,row,'expected'),scalar(observed,row,'observed'),scalar(detail,row,'detail')
 	row.count=math.min((tonumber(row.count) or 0)+1,65535)
+	if key=='padChoice' and phase=='accepted' then
+		row.keys={};row.omittedKeys=nil
+	elseif (key=='padConflict' or key=='padCapability') and phase~='observed' and type(row.expected)=='string' then
+		local operation=slots.padChoice
+		if operation and operation.session==session and type(operation.keys)=='table' then
+			if #operation.keys<96 then
+				local id=row.expected:sub(1,60)
+				local where=type(row.observed)=='number' and (' context '..row.observed)
+					or phase=='alternate' and type(row.observed)=='string' and (' -> '..row.observed:sub(1,32)) or ''
+				operation.keys[#operation.keys+1]=phase..' '..id..where
+			else operation.omittedKeys=math.min(65535,(operation.omittedKeys or 0)+1) end
+		end
+	end
+	if key=='padPreset' and phase=='attempt' then
+		row.changes={};row.omittedChanges=nil
+	elseif key=='padWrite' and slots.padPreset and type(row.expected)=='string' then
+		local sessionRow=slots.padPreset
+		local changes=sessionRow.changes
+		if type(changes)=='table' then
+			if #changes<128 then
+				changes[#changes+1]=(row.detail=='rollback' and 'undo ' or '')..row.phase..' '..row.expected:sub(1,60)
+			else sessionRow.omittedChanges=math.min(65535,(sessionRow.omittedChanges or 0)+1) end
+		end
+	end
 	if audit then
 		local state=phase
 		if phase=='observed' and (key=='camera' or key=='focus' or key=='lootResult' or key=='transportReadback' or key=='chargeSkin' or key=='micMapping'
@@ -648,7 +757,7 @@ function CPAPI.JournalSettings(fresh,character,ready)
 	end)
 end
 -- Only read existing owners on their own transitions. Do not retain widget references.
-function CPAPI.JournalReadback(kind,widget,value,other)
+function CPAPI.JournalReadback(kind,widget,value,other,labels)
 	return guard(function()
 		if not widget or kind~='settingsScope' and not journal or widget.IsForbidden and widget:IsForbidden() then return end
 		if kind=='settingsScope' then
@@ -704,8 +813,10 @@ function CPAPI.JournalReadback(kind,widget,value,other)
 			checkpoint(kind,not enough and 'unverified' or count>value and 'observed' or 'incomplete',value,count,'visible tooltip lines')
 		elseif kind=='adventureTabs' then
 			local selected=widget[other]
-			local match=#widget==2 and widget[1].label=='Adventure' and widget[2].label=='Bank' and selected and selected.label==value
-			checkpoint(kind,match and 'observed' or 'mismatch',2,#widget,other)
+			labels=labels or {'Adventure','Bank','Chronicle'}
+		local match=#widget==#labels and selected and selected.label==value
+		for i,label in ipairs(labels) do if not widget[i] or widget[i].label~=label then match=false;break end end
+			checkpoint(kind,match and 'observed' or 'mismatch',#labels,#widget,other)
 		elseif kind=='zoomPath' then
 			local m=widget
 			local left=m.direction*(m.target-value)
@@ -713,7 +824,7 @@ function CPAPI.JournalReadback(kind,widget,value,other)
 			local budget=math.abs(m.target-m.start)-m.sent
 			local reason=other and (ahead>=.65 and 'cap' or .65-ahead<.05 and 'step floor' or 'progress timeout')
 				or left<=.035 and 'within tolerance' or 'budget submitted'
-			journal.zoomPath={session=session,time=time(),start=m.start,target=m.target,actual=value,sent=m.sent,
+			journal.zoomPath={session=session,time=time(),profile=scalar(labels),headroom=math.max(0,.65-ahead),start=m.start,target=m.target,actual=value,sent=m.sent,
 				budget=budget,ahead=ahead,idle=m.elapsed-m.lastProgress,elapsed=m.elapsed,queued=not not m.queuedOrigin,reason=reason}
 			if other then journal.lastStalledZoom=journal.zoomPath end
 		elseif kind=='hintRelease' then
@@ -982,12 +1093,18 @@ function CPAPI.JournalState(sub,key,value)
 	guard(function()
 		value=scalar(value)
 		if type(key)~='string' or #key>96 then audit.bump('invalid');return end
+		-- A fresh camera entry supersedes the earlier motion even on the same profile.
+		if journal and sub=='camera' and key=='profile' then
+			local path=journal.zoomPath
+			if path and path.session==session and not path.settledAt and not path.superseded then
+				path.superseded=time()
+				journal.previousZoomPath=path
+			end
+			local prior=journal.lastStalledZoom
+			if prior and prior.session==session and not prior.settledAt and not prior.superseded then prior.superseded=time() end
+		end
 		if latest[key]~=value then
 			latest[key]=value;note(sub,key,value)
-			if journal and sub=='camera' and key=='profile' then
-				local prior=journal.lastStalledZoom
-				if prior and prior.session==session and not prior.settledAt and not prior.superseded then prior.superseded=time() end
-			end
 			if journal and key=='restoreNativeStage' then
 				journal.lastRestore={stage=value,time=time(),session=session,version=version}
 			end
@@ -1344,6 +1461,7 @@ local function observeInteractKey(chord,source)
 	local binding=CPAPI.GetBindingAction
 	local assigned=read(binding,chord,false)
 	local effective=read(binding,chord,true)
+	if CPAPI.FishingPress and CPAPI.FishingPress(chord,effective) then return end
 	if assigned~='INTERACTTARGET' and effective~='INTERACTTARGET' then return end
 	local row=worldRow('bound key down')
 	row.outcome='unverified';row.source=source;row.chord=chord;row.assigned=assigned;row.effective=effective
@@ -1642,8 +1760,65 @@ local function pointerPress(chord)
 	rows[#rows+1]=row;lastPointerPress=row
 	startPointerWindow('bound click')
 end
+-- Store only scalar sale evidence. Keep consecutive attempts distinct even when
+-- ordinary checkpoint keys rotate, and never persist an ItemLocation or frame.
+do
+ local press
+ function audit.salePress(chord)
+  local ah=AuctionHouseFrame
+  if not (journal and ah and ah.IsShown and ah:IsShown()) then return end
+  local target
+  if chord then
+   local input=diagnosticDB and diagnosticDB.Input
+   local widget=input and input.Widgets and input.Widgets[chord]
+   local owner=widget and widget.activeOverride
+   if owner and owner.button=='LeftButton' and owner.attributes then target=owner.attributes.clickbutton end
+  else
+   local hits=GetMouseFoci and GetMouseFoci()
+   target=hits and hits[1]
+  end
+  if not target then return end
+  local kind=ah.ItemSellFrame and target==ah.ItemSellFrame.PostButton and 'Item'
+   or ah.CommoditiesSellFrame and target==ah.CommoditiesSellFrame.PostButton and 'Commodity'
+  if not kind or read(target.IsForbidden,target) then return end
+  press={kind=kind,at=GetTime(),key=chord or 'mouse edge'}
+  checkpoint('listingPress','input observed',press.key,read(target.IsEnabled,target),kind..' / target only')
+ end
+ local function save(serial,button,fields)
+  if not journal then return end
+  local rows=journal.auctionListings or {}
+  journal.auctionListings=rows
+  local row=rows[#rows]
+  if not row or row.session~=session or row.serial~=serial or row.version~=version then
+   if #rows>=8 then
+    local remove=1
+    for i,old in ipairs(rows) do
+     if old.matched or not old.sent and not old.fault then remove=i;break end
+    end
+    local old=table.remove(rows,remove)
+    if old.fault or old.sent and not old.matched then audit.loss('auction',old,'unresolved sale rotated')
+    else audit.bump('saleRotations') end
+   end
+   row={session=session,serial=serial,version=version,build=build,time=time(),start=GetTime(),before=history(8)}
+   rows[#rows+1]=row
+   if press and press.kind==fields.kind and row.start-press.at<=2 then row.nearbyInput=press.key end
+   press=nil
+  end
+  row.elapsed=GetTime()-row.start
+  for k,v in pairs(fields) do row[k]=scalar(v,row,k) end
+  local cursor=diagnosticDB and diagnosticDB.Cursor
+  if cursor and cursor.GetCurrentNode then
+   local node=cursor:GetCurrentNode()
+   row.focus=node==button and 'post' or node and 'other' or 'none'
+   if not row.initialFocus then row.initialFocus=row.focus end
+  end
+ end
+ function CPAPI.JournalAuctionSnapshot(...) guard(save,...) end
+ function audit.resetSale() press=nil end
+end
 function CPAPI.JournalPointerMouseDown(button)
 	if issecretvalue and issecretvalue(button) then audit.bump('restricted');return end
+	if button=='LeftButton' and AuctionHouseFrame then guard(audit.salePress) end
 	if lastPointerPress and GetTime()-lastPointerPress.at<=.4 and
 		button==(lastPointerPress.side=='LeftClick' and 'LeftButton' or 'RightButton') then
 		lastPointerPress.nearbyMouseDown=true
@@ -1884,6 +2059,59 @@ local function listingEvent(name,created)
 	end
 end
 
+function audit.direction(b,chord,up)
+	local key=up and audit.aimKey and audit.aimKey[b] or chord
+	local assigned=CPAPI.DirectionalKeys and CPAPI.DirectionalKeys[key]
+	-- Normal nearest bindings do not enter the directional proxy. Include
+	-- their actual owner without changing the saved or effective binding.
+	if not assigned and (b=='PADLSHOULDER' or b=='PADRSHOULDER') then
+		local original=read(GetBindingAction,key)
+		if original=='TARGETNEARESTFRIEND' or original=='TARGETNEARESTENEMY' then assigned=original end
+	end
+	if not assigned then return end
+	audit.aimKey=audit.aimKey or {}
+	if up then audit.aimKey[b]=nil else audit.aimKey[b]=key end
+	local live=read(GetBindingAction,key,true)
+	local expected=CPAPI.DirectionalBinding and CPAPI.DirectionalBinding(assigned,key) or assigned
+	local owner=live==expected and 'matches' or live=='' and 'context only' or 'other owner'
+	local when=GetTime()
+	local route=live==expected and 'binding' or type(live)=='string' and live:match('^CLICK ConsolePortUnit') and 'unit menu'
+		or CPAPI.IsNativeNavigationActive and CPAPI.IsNativeNavigationActive() and 'native context' or 'override'
+	local combat=InCombatLockdown()
+	checkpoint('targetOwner',up and 'release' or 'press',assigned,route,combat and 'combat' or 'free')
+	audit.targetStarts=audit.targetStarts or {}
+	local start=audit.targetStarts[b]
+	if up then
+		audit.targetStarts[b]=nil
+	else
+		audit.targetStarts[b]={time=when,guid=UnitGUID and read(UnitGUID,'target'),key=key}
+	end
+	checkpoint('directionalRoute',up and 'up' or 'down',assigned,owner,key)
+	RunNextFrame(function()
+		guard(function()
+			if up and start and start.key==key and not audit.targetStarts[b] then
+				local elapsed=when-start.time
+				local after=UnitGUID and read(UnitGUID,'target')
+				local friendly=assigned=='TARGETNEARESTFRIEND' or assigned=='GAMEPADLEFTTARGETMODIFIER' or assigned=='CLICK ConsolePortTargetFriendly:LeftButton'
+				if CPAPI.IsCamelotVersion and assigned:match('^GAMEPAD') and read(GetCVar,'GamepadSwapTargetModifiers')=='1' then friendly=not friendly end
+				local check=friendly and UnitCanAssist or UnitCanAttack
+				local match=after and check and read(check,'player','target')
+				local observed=after and start.guid and after~=start.guid and match
+				checkpoint('targetResult',observed and 'observed' or 'unverified',elapsed<=0.25 and 'short' or 'long',route,
+					observed and 'changed matching target, attribution unknown' or 'unchanged, empty or restricted')
+			end
+			local mode=diagnosticDB.Targeting and diagnosticDB.Targeting.aimMode
+			local restored=read(GetBindingAction,key,true)
+			local native=CPAPI.IsNativeNavigationActive and CPAPI.IsNativeNavigationActive()
+			local state=mode or native and 'native context' or 'no local hold'
+			local awaiting=(expected~=assigned or not assigned:match('^TARGETNEAREST')) and not up and audit.aimKey[b]==key and not native and not mode and owner=='matches'
+			local sameFrame=diagnosticDB.Targeting and diagnosticDB.Targeting.lastHoldInput==when
+			local phase=awaiting and not sameFrame and 'unverified' or up and 'release check' or 'hold check'
+			checkpoint('directionalRoute',phase,key,state,
+				restored==live and 'owner unchanged' or 'owner changed')
+		end)
+	end)
+end
 local aimSeat,observeSeat
 function CPAPI.JournalInput(button,device,up)
 	guard(function()
@@ -1894,7 +2122,10 @@ function CPAPI.JournalInput(button,device,up)
 			if cursor and cursor.ObserveCollectionShoulder then cursor:ObserveCollectionShoulder(b,up) end
 		end
 		local chord=read(CPAPI.CreateKeyChord,b) or b
-		if not device and journal then squareEdge(b,chord,up) end
+		if not device and journal then
+			squareEdge(b,chord,up)
+			if b=='PADLSHOULDER' or b=='PADRSHOULDER' or CPAPI.DirectionalKeys and (CPAPI.DirectionalKeys[chord] or up and audit.aimKey and audit.aimKey[b]) then audit.direction(b,chord,up) end
+		end
 		if not device and journal and (CPAPI.NativeHeldSlots or up and heldRow) then observeHeld(b,chord,up) end
 		if not up and not device then
 			if aimSeat then
@@ -1920,6 +2151,7 @@ function CPAPI.JournalInput(button,device,up)
 				return action:match('^(%u[%u%d_]+)') or 'other'
 			end
 			local route=category(effective)
+			if AuctionHouseFrame and route=='CLICK' then audit.salePress(chord) end
 			if CPAPI.IsCamelotVersion and LFGListingFrame and journal and route=='CLICK' then listingInput(chord,effective) end
 			note('bindings','down owner',route,category(base))
 			checkpoint('binding','dispatch unverified',chord,route,effective~=base)
@@ -2049,10 +2281,22 @@ end
 function CPAPI.JournalParty(...) guard(partyOverlays,...) end
 local stalledProfile, stalledAt, stalls
 local function cameraResult(profile,goal,actual,timeout,settling)
+	-- Correlate passive native readbacks with the same motion, including budget exhaustion.
+	local path=journal and journal.zoomPath
+	if path and path.session==session and path.profile==profile and path.target==goal
+		and not path.settledAt and not path.superseded and not timeout and not settling then
+		local settled=math.abs(goal-actual)<=.08
+		path.firstRead=path.firstRead or actual
+		path.readAt=time();path.later=actual
+		path.returnState=settled and 'settled' or math.abs(actual-path.actual)<=.035 and 'stationary'
+			or math.abs(actual-goal)<math.abs(path.actual-goal) and 'approaching' or 'moving away'
+		if settled then path.settledAt=path.readAt end
+	end
 	if journal and journal.lastStalledZoom then
 		local prior=journal.lastStalledZoom
-		if prior.session==session and prior.target==goal and not prior.settledAt and not prior.superseded then
-			prior.later=actual
+		if prior.session==session and prior.target==goal and (not prior.profile or prior.profile==profile)
+   and not prior.settledAt and not prior.superseded and not timeout and not settling then
+			prior.later,prior.readAt=actual,time()
 			if math.abs(goal-actual)<=.08 then prior.settledAt=time() end
 		end
 	end
@@ -2201,6 +2445,12 @@ local function event(_,name,a,b)
 	end
 	observeWorldEvent(name,a,b)
 	if name=='UI_ERROR_MESSAGE' then
+		local rows=journal and journal.auctionListings
+		local sale=rows and rows[#rows]
+		if sale and sale.session==session and not sale.finished and GetTime()-sale.start<20 then
+			local id=scalar(a)
+			if type(id)=='number' then sale.nearbyErrorID=id end
+		end
 		if bagUseRow then
 			local id=scalar(a);if type(id)=='number' then bagUseRow.nearbyErrorID=id end
 		end
@@ -2253,8 +2503,30 @@ function CPAPI.InitJournalDiagnostics(store,s,v,b,button)
 	journal=store;session=s;version=v;build=b;icon=button
 	audit.begin(store)
 	store.schema=5;store.serial=tonumber(store.serial) or 0
-	for _,key in ipairs({'records','reproductions','workflow114','interfaces','adventure','assignmentHistory','criticalRotation','rotationCases','heldCasts','abilityClicks','pointerPresses','flightSamples','deadTargets','vehicleSeats','bagUseAttempts'}) do
+	for _,key in ipairs({'records','reproductions','workflow114','interfaces','adventure','assignmentHistory','criticalRotation','rotationCases','heldCasts','abilityClicks','pointerPresses','flightSamples','deadTargets','vehicleSeats','bagUseAttempts','auctionListings'}) do
 		if store[key]~=nil and type(store[key])~='table' then store[key]=nil;audit.bump('invalid');audit.loss(key,{},'invalid saved field') end
+	end
+	if store.vehicleSeats then
+		local seats=audit.dense(store.vehicleSeats,'vehicleSeats')
+		local keep={}
+		for i=#seats,1,-1 do
+			local seat=seats[i]
+			if type(seat)~='table' or type(seat.time)~='number' or not (seat.time>=0 and seat.time<9007199254740992) then
+				audit.bump('invalid');audit.loss('vehicleSeats',{},'invalid saved seat')
+			elseif #keep<8 then table.insert(keep,1,seat)
+			else audit.loss('vehicleSeats',{session=seat.session,version=seat.version},'retention limit') end
+		end
+		store.vehicleSeats=keep
+	end
+	if store.auctionListings~=nil then
+		local rows=audit.dense(store.auctionListings,'auction')
+		for i=#rows,1,-1 do
+			local r=rows[i]
+			if type(r)~='table' or type(r.start)~='number' then table.remove(rows,i);audit.bump('invalid')
+			elseif not r.finished then r.finished='save boundary / outcome unknown' end
+		end
+		while #rows>8 do audit.loss('auction',table.remove(rows,1),'migration') end
+		store.auctionListings=rows
 	end
 	store.records=audit.dense(store.records or {},'record')
 	store.reproductions=audit.dense(store.reproductions or {},'reproduction')
@@ -2268,14 +2540,14 @@ function CPAPI.InitJournalDiagnostics(store,s,v,b,button)
 		if type(r)~='table' or type(r.id)~='string' or type(r.code)~='string' then
 			table.remove(store.records,i);audit.bump('invalid');audit.loss('record',{},'invalid saved row')
 		else
-			r.count=tonumber(r.count) or 1;r.sampleAt=tonumber(r.sampleAt)
+			r.count=audit.savedCount(r,'record');r.sampleAt=tonumber(r.sampleAt)
 		end
 	end
 	while #store.records>80 do room(store.records,3) end
 	for k,row in pairs(store.workflow114 or {}) do
 		if type(k)~='string' or type(row)~='table' then
 			store.workflow114[k]=nil;audit.bump('invalid');audit.loss('workflow',{},'invalid saved entry')
-		else audit.bump('workflows') end
+		else audit.countWorkflow(k) end
 	end
 	if not pcall(startFinder) then audit.bump('initializationErrors');CPAPI.JournalInternalFailure('initialization') end
 	if audit.scope then store.settingsScope=audit.scope end
@@ -2315,7 +2587,8 @@ function CPAPI.WipeJournalDiagnostics()
 		listingAt,listingDenied,pendingActivities,journal.finderTrace=nil,nil,nil,nil
 		if CPAPI.JournalHealth then CPAPI.JournalHealth.Reset() end
 		if touchTimer then touchTimer:Cancel();touchTimer=nil end
-		nextWindow,lastPointerPress=nil,nil;journal.workflow114=nil;journal.observerTiming=nil;journal.rotationCases=nil;journal.lastCombatZoom=nil;journal.zoomPath=nil;journal.lastStalledZoom=nil;journal.settingsScope=nil;journal.barSetupEvidence=nil;journal.lastTouchWindow=nil;journal.lastTouchMotion=nil;journal.pointerPresses=nil
+		journal.auctionListings=nil;audit.resetSale()
+		nextWindow,lastPointerPress=nil,nil;journal.workflow114=nil;journal.observerTiming=nil;journal.rotationCases=nil;journal.lastCombatZoom=nil;journal.previousZoomPath=nil;journal.zoomPath=nil;journal.lastStalledZoom=nil;journal.settingsScope=nil;journal.barSetupEvidence=nil;journal.lastTouchWindow=nil;journal.lastTouchMotion=nil;journal.pointerPresses=nil
 		wipe(latest);journal.communication=nil;journal.toyVisual=nil;journal.assistedVisual=nil
 		local prior=journal.monitor
 		journal.lastPrimarySession=nil;journal.lastPrimaryPattern=nil;journal.previousMonitor=nil;journal.previousHealth=nil;journal.monitor=nil;audit.begin(journal)
